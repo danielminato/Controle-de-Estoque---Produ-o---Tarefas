@@ -195,6 +195,7 @@
   .ft-tab tr.ft-total td{border-top:2px solid var(--line);font-weight:700;}
   .modal .ft-tab input.ft-preco{width:92px;text-align:right;margin:0;}
   .ft-min{font-size:13px;margin-bottom:8px;}
+  .so-delivery .ft-tab th:nth-child(2),.so-delivery .ft-tab td:nth-child(2){display:none;}
   @media (max-width:520px){
     #modalReceita{padding:8px;}
     #receitaResumoFixo h3{font-size:16px;}
@@ -1178,6 +1179,13 @@
 
     <details class="ft-sec" id="ftDados">
       <summary>Dados da ficha <span class="save-note">produto, grupo, porções</span></summary>
+      <label class="field">Onde se vende
+        <select id="receitaCanal" onchange="atualizarPreviewCustoReceita()">
+          <option value="loja">Menu da loja</option>
+          <option value="ambos">Loja e menu de delivery</option>
+          <option value="delivery">Só delivery</option>
+        </select>
+      </label>
       <label class="field">Produto resultante
         <select id="receitaProdutoId" onchange="onReceitaProdutoIdChange()"></select>
       </label>
@@ -8365,20 +8373,24 @@ function renderReceitas(){
 
   const SEM_GRUPO = 'Sem grupo';
   const PREPARACOES = 'Preparações da casa';
-  // as abas seguem a ordem do menu; os semi-preparados ficam todos juntos, à parte dos pratos
+  const DELIVERY = 'Delivery';
+  // as abas seguem a ordem do menu; os semi-preparados ficam todos juntos, à parte dos pratos.
+  // extra.canal: 'delivery' = só se vende no delivery; 'ambos' = também está no menu de delivery
   const ORDEM = ['Entradas', 'Pizzas', 'Massas', 'Sobremesas'];
-  const grupoDaReceita = r => {
-    const p = produtos.find(x => x.id === r.produtoId);
-    if(p && p.tipo === 'semi_preparado') return PREPARACOES;
-    return (r.extra && r.extra.grupo && r.extra.grupo.trim()) || SEM_GRUPO;
-  };
-  const posicao = g => g === SEM_GRUPO ? 100 : g === PREPARACOES ? 99 : ORDEM.includes(g) ? ORDEM.indexOf(g) : 50;
-  const gruposExistentes = Array.from(new Set(receitas.map(grupoDaReceita))).sort((a,b) => posicao(a) - posicao(b) || a.localeCompare(b));
+  const canalDaReceita = r => (r.extra && r.extra.canal) || 'loja';
+  const grupoBase = r => (r.extra && r.extra.grupo && r.extra.grupo.trim()) || SEM_GRUPO;
+  const ehPreparacao = r => { const p = produtos.find(x => x.id === r.produtoId); return !!p && p.tipo === 'semi_preparado'; };
+  const grupoDaReceita = r => ehPreparacao(r) ? PREPARACOES : canalDaReceita(r) === 'delivery' ? DELIVERY : grupoBase(r);
+  const naAba = (r, aba) => !aba || (aba === DELIVERY ? !ehPreparacao(r) && canalDaReceita(r) !== 'loja' : grupoDaReceita(r) === aba);
+  const posicao = g => g === SEM_GRUPO ? 100 : g === PREPARACOES ? 99 : g === DELIVERY ? 98 : ORDEM.includes(g) ? ORDEM.indexOf(g) : 50;
+  const todasAbas = receitas.map(grupoDaReceita);
+  if(receitas.some(r => naAba(r, DELIVERY))) todasAbas.push(DELIVERY);
+  const gruposExistentes = Array.from(new Set(todasAbas)).sort((a,b) => posicao(a) - posicao(b) || a.localeCompare(b));
   const filtroAtivo = gruposExistentes.includes(abaReceitas) ? abaReceitas : '';
   const abas = document.getElementById('receitaAbas');
   if(abas){
-    abas.innerHTML = [''].concat(gruposExistentes).map((g, i) =>
-      `<button type="button" class="btn small${g === filtroAtivo ? '' : ' secondary'}" data-aba="${g.replace(/"/g,'&quot;')}">${g || 'Todas'} (${g ? receitas.filter(r => grupoDaReceita(r) === g).length : receitas.length})</button>`).join('');
+    abas.innerHTML = [''].concat(gruposExistentes).map(g =>
+      `<button type="button" class="btn small${g === filtroAtivo ? '' : ' secondary'}" data-aba="${g.replace(/"/g,'&quot;')}">${g || 'Todas'} (${receitas.filter(r => naAba(r, g)).length})</button>`).join('');
     abas.querySelectorAll('button').forEach(b => b.onclick = () => { abaReceitas = b.dataset.aba; renderReceitas(); });
   }
 
@@ -8398,7 +8410,8 @@ function renderReceitas(){
     const custoPorcao = custoTotal / util;
     const custoPorcaoDelivery = custoPorcao + custoExtraDeliveryTotal / util;
     const pr = r.extra && r.extra.cmvPct ? calcularPrecificacao(custoPorcao, r.extra) : null;
-    const retLoja = (ehPratoFinal && r.precoVenda) ? calcularRetornoReal(custoPorcao, r.precoVenda, { ivaPct: r.extra && r.extra.ivaPct, participacaoPct: r.extra && r.extra.participacaoPct, comissaoPct: 0, ivaComissaoPct: 0 }) : null;
+    const soDelivery = ehPratoFinal && r.extra && r.extra.canal === 'delivery';
+    const retLoja = (ehPratoFinal && r.precoVenda && !soDelivery) ? calcularRetornoReal(custoPorcao, r.precoVenda, { ivaPct: r.extra && r.extra.ivaPct, participacaoPct: r.extra && r.extra.participacaoPct, comissaoPct: 0, ivaComissaoPct: 0 }) : null;
     const precoDelivery = r.extra && r.extra.precoVendaDelivery;
     const retDel = (ehPratoFinal && precoDelivery) ? calcularRetornoReal(custoPorcaoDelivery, precoDelivery, { ivaPct: r.extra && r.extra.ivaPct, participacaoPct: r.extra && r.extra.participacaoPct, comissaoPct: r.extra && r.extra.deliveryTaxaPct, ivaComissaoPct: r.extra && r.extra.deliveryIvaTaxaPct }) : null;
     const cmvAlerta = (r.extra && r.extra.cmvAlertaPct) || 35;
@@ -8411,15 +8424,16 @@ function renderReceitas(){
 
     const faltas = faltasDaFicha(r);
     const completa = faltas.length === 0;
-    const resumoLinha = !completa
+    const marca = soDelivery ? '<span class="badge">só delivery</span> ' : '';
+    const resumoLinha = marca + (!completa
       ? `<span class="badge warn">por completar: ${faltas.length}</span> ${resumoFaltas(faltas)}`
       : `${eur(custoPorcao)}/porção` +
         (retLoja ? ' · loja ' + eur(r.precoVenda) + ' → sobra ' + eur(retLoja.retorno) : '') +
-        (retDel ? ' · delivery ' + eur(precoDelivery) + ' → sobra ' + eur(retDel.retorno) : '');
+        (retDel ? ' · delivery ' + eur(precoDelivery) + ' → sobra ' + eur(retDel.retorno) : ''));
 
     const detalhe = !aberto ? '' : `
         <div style="padding:0 18px 18px;border-top:1px solid var(--line);">
-          <div class="save-note" style="margin:12px 0;">Rende ${r.rendimentoG}g · ${porcoes} porção(ões)${perdaPct > 0 ? ' · ' + perdaPct + '% de perda ⇒ ' + util.toFixed(1) + ' úteis' : ''}${custoExtraDeliveryTotal > 0 ? ' · +' + eur(custoExtraDeliveryTotal / util) + ' só no delivery' : ''}${pr && completa ? ' · Mínimo sugerido c/ IVA: ' + eur(pr.final) : ''}${completa ? '' : '<br><strong>Custo ainda incompleto.</strong> Falta: ' + faltas.join(', ')}</div>
+          <div class="save-note" style="margin:12px 0;">Rende ${r.rendimentoG}g · ${porcoes} porção(ões)${perdaPct > 0 ? ' · ' + perdaPct + '% de perda ⇒ ' + util.toFixed(1) + ' úteis' : ''}${custoExtraDeliveryTotal > 0 ? ' · +' + eur(custoExtraDeliveryTotal / util) + ' só no delivery' : ''}${pr && completa && !soDelivery ? ' · Mínimo sugerido c/ IVA: ' + eur(pr.final) : ''}${completa ? '' : '<br><strong>Custo ainda incompleto.</strong> Falta: ' + faltas.join(', ')}</div>
           <div class="row" style="gap:20px;margin-bottom:12px;">
             <div style="text-align:right;">
               <div class="stat-label">Custo total</div>
@@ -8474,17 +8488,20 @@ function renderReceitas(){
       </div>`;
   };
 
-  const visiveis = filtroAtivo ? receitas.filter(r => grupoDaReceita(r) === filtroAtivo) : receitas;
+  const visiveis = receitas.filter(r => naAba(r, filtroAtivo));
   if(visiveis.length === 0){
     content.innerHTML = '<div class="empty">Nenhuma receita neste grupo.</div>';
     return;
   }
 
   const nomeDaReceita = r => { const p = produtos.find(x => x.id === r.produtoId); return (p && p.nome) || ''; };
-  const gruposParaMostrar = filtroAtivo ? [filtroAtivo] : gruposExistentes;
-  content.innerHTML = gruposParaMostrar.map(titulo => {
-    const desteGrupo = visiveis.filter(r => grupoDaReceita(r) === titulo).sort((a,b) => nomeDaReceita(a).localeCompare(nomeDaReceita(b)));
-    if(desteGrupo.length === 0) return '';
+  // o delivery aparece dividido por pizzas, massas e sobremesas, depois do menu da loja
+  const seccao = r => ehPreparacao(r) ? PREPARACOES
+    : (filtroAtivo === DELIVERY || canalDaReceita(r) === 'delivery') ? DELIVERY + ' · ' + grupoBase(r) : grupoBase(r);
+  const ordemSeccao = t => t.startsWith(DELIVERY + ' · ') ? 98 + posicao(t.slice(DELIVERY.length + 3)) / 1000 : posicao(t);
+  const seccoes = Array.from(new Set(visiveis.map(seccao))).sort((a,b) => ordemSeccao(a) - ordemSeccao(b) || a.localeCompare(b));
+  content.innerHTML = seccoes.map(titulo => {
+    const desteGrupo = visiveis.filter(r => seccao(r) === titulo).sort((a,b) => nomeDaReceita(a).localeCompare(nomeDaReceita(b)));
     return `<h3 style="font-size:16px;margin:18px 0 10px;padding-bottom:6px;border-bottom:1px solid var(--line);">${titulo}</h3>` + desteGrupo.map(cardDeReceita).join('');
   }).join('');
 }
@@ -8535,6 +8552,7 @@ function openReceitaModal(id){
   document.getElementById('receitaDelCmvPct').value = '';
   const def = (v, d) => (v !== undefined && v !== null && v !== '') ? v : d;
   document.getElementById('receitaGrupo').value = x.grupo || '';
+  document.getElementById('receitaCanal').value = x.canal || 'loja';
   const gruposUsados = Array.from(new Set(receitas.map(rr => (rr.extra && rr.extra.grupo && rr.extra.grupo.trim())).filter(Boolean))).sort();
   document.getElementById('receitaGrupoOpcoes').innerHTML = gruposUsados.map(g => `<option value="${g}">`).join('');
 
@@ -8888,6 +8906,7 @@ function atualizarPreviewCustoReceita(){
     : '<div class="save-note">Ainda sem ingredientes.</div>';
 
   const faltas = faltasDosItens(receitaItensAtuais);
+  el('ftQ2').parentElement.style.display = '';
 
   // semi-preparado: só interessa o custo; o preço decide-se no prato onde entra
   el('ftPrecos').style.display = ehPratoFinal ? '' : 'none';
@@ -8954,6 +8973,15 @@ function atualizarPreviewCustoReceita(){
   const mesmo = precoLoja > 0 ? acima(precoDeliveryParaMesmoCmv(precoLoja / (1 + iva) + custoExtraDeliveryPorcao, x)) : 0;
   el('receitaDelSugestao').innerHTML = mesmo > 0 ? 'Para sobrar o mesmo que na loja, delivery a ' + usar('receitaPrecoVendaDelivery', mesmo) + '.' : '';
 
+  // prato só de delivery: a loja desaparece da ficha
+  const soDelivery = el('receitaCanal').value === 'delivery';
+  el('ftPrecos').classList.toggle('so-delivery', soDelivery);
+  el('ftQ2').parentElement.style.display = soDelivery ? 'none' : '';
+  if(soDelivery){
+    el('ftMinimos').innerHTML = custoPorcao > 0 && alvo > 0 ? `Mínimo para um CMV de ${alvo}%: <b>delivery ${usar('receitaPrecoVendaDelivery', minDel)}</b>` : '';
+    el('receitaDelSugestao').innerHTML = '';
+  }
+
   // com porções por preencher não há mínimo nem sobra: só o custo do que já está
   if(faltas.length){
     texto('ftQ1t', 'Custo (incompleto)');
@@ -8990,7 +9018,8 @@ async function saveReceita(){
   const id = document.getElementById('receitaId').value;
   const produtoId = document.getElementById('receitaProdutoId').value;
   const rendimentoG = parseFloat(document.getElementById('receitaRendimentoG').value) || somaQuantidadesReceita();
-  const precoVenda = parseFloat(document.getElementById('receitaPrecoVenda').value) || null;
+  const canal = document.getElementById('receitaCanal').value || 'loja';
+  const precoVenda = canal === 'delivery' ? null : parseFloat(document.getElementById('receitaPrecoVenda').value) || null;
 
   if(!produtoId){ await showAlert('Escolhe o produto resultante.'); return; }
   if(receitaItensAtuais.length === 0){ await showAlert('Adiciona pelo menos um ingrediente.'); return; }
@@ -9004,6 +9033,7 @@ async function saveReceita(){
   const val = id => parseFloat(document.getElementById(id).value);
   const extra = {
     grupo: document.getElementById('receitaGrupo').value.trim(),
+    canal,
     porcoes: val('receitaPorcoes') || 1,
     perdaPct: val('receitaPerdaPct') || 0,
     cmvPct: val('receitaCmvPct'), participacaoPct: val('receitaPartPct'), ivaPct: val('receitaIvaPct'),
@@ -9359,7 +9389,7 @@ function renderRetorno(){
     const custoPorcaoDelivery = custoPorcao + custoExtraDeliveryTotal / util;
 
     let loja = null, delivery = null;
-    if(r.precoVenda){
+    if(r.precoVenda && !(r.extra && r.extra.canal === 'delivery')){
       const ret = calcularRetornoReal(custoPorcao, r.precoVenda, { ivaPct: r.extra && r.extra.ivaPct, participacaoPct: r.extra && r.extra.participacaoPct, comissaoPct: 0, ivaComissaoPct: 0 });
       loja = { retorno: ret.retorno, pct: ret.sIva > 0 ? (ret.retorno / ret.sIva * 100) : 0, cmv: ret.cmvReal, preco: r.precoVenda };
     }
@@ -9484,6 +9514,7 @@ const MENUS = (function(){
       const r = it.receita;
       if(!r) return { ok:false, avisos:['sem ficha técnica em Receitas: não temos o custo'] };
       const ex = r.extra || {};
+      if(!delivery && ex.canal === 'delivery') return { ok:false, avisos:['só se vende no delivery'] };
       const itens = receitaItens.filter(ri => ri.receitaId === r.id);
       const custoTotal = itens.reduce((s, ri) => s + custoPorGramaProduto(ri.ingredienteProdutoId) * (ri.quantidadeG||0) / (rendPctDoItem(r, ri) / 100), 0);
       const util = porcoesUteis(ex.porcoes || 1, ex.perdaPct || 0) || (ex.porcoes || 1);
