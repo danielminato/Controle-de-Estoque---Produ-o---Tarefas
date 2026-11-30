@@ -3169,7 +3169,11 @@ function renderEstoque(){
     const contagensReais = contagensReaisDesdeUltimoZero(g);
     const candidatos = linhas.filter(l => l.aComprar > 0 && produtoPertenceAoGrupo(g, l.p));
     const paraComprar = candidatos.filter(l => produtoFoiRecontado(l.p, contagensReais));
-    const escondidosPorNaoContado = candidatos.filter(l => !produtoFoiRecontado(l.p, contagensReais));
+    // o que já vem numa contagem à espera não é aviso: entra quando a lista nova começar
+    const novasDoGrupo = contagens.filter(c => c.status === 'pendente' && c.grupo_id === g.id);
+    const haCompraPorFechar = novasDoGrupo.some(contagemBloqueada);
+    const escondidosPorNaoContado = candidatos.filter(l => !produtoFoiRecontado(l.p, contagensReais)
+      && !novasDoGrupo.some(c => (c.itens||[]).some(it => it.produto_id === l.p.id)));
 
     const nomesAreasDoProduto = p => (p.areaIds||[]).map(id => nomeArea(id)).filter(Boolean).join('/') || '—';
     const avisoAreas = escondidosPorNaoContado.length > 0
@@ -3194,8 +3198,9 @@ function renderEstoque(){
       </details>` : '';
     content.innerHTML = avisoAreas + `
       <div class="row between" style="margin-bottom:14px;">
-        <h3>${g.nome} — o que falta comprar (${porMarcar.length} de ${paraComprar.length})</h3>
-        <button class="btn secondary" style="border-color:var(--danger-text);color:var(--danger-text);" onclick="finalizarGrupoCompra('${g.id}')">Finalizar pedido (zerar contagem do grupo)</button>
+        <div><h3>${g.nome} — o que falta comprar (${porMarcar.length} de ${paraComprar.length})</h3>
+        <div class="save-note">Lista da contagem de ${diaDaLista(g)}</div></div>
+        ${haCompraPorFechar ? '' : `<button class="btn secondary" style="border-color:var(--danger-text);color:var(--danger-text);" onclick="finalizarGrupoCompra('${g.id}')">Finalizar pedido (zerar contagem do grupo)</button>`}
       </div>
       ` + (porMarcar.length ? '' : '<div class="card" style="margin-bottom:14px;">✅ Está tudo comprado. Se o pedido não finalizou sozinho, carrega em "Finalizar pedido".</div>') + Object.keys(porFornecedor).map(fid => {
       const f = fornecedores.find(x => x.id === fid);
@@ -3531,7 +3536,8 @@ async function aplicarTodasPendentes(){
   catch(e){ await showAlert('Não consegui ler a base de dados. Verifica a internet e tenta de novo.'); return; }
   const todas = contagens.filter(c => c.status === 'pendente');
   const bloqueios = todas.map(contagemBloqueada).filter(Boolean);
-  const pendentes = todas.filter(c => !bloqueios.some(b => b.c === c));
+  // um grupo com compra por fechar fica todo à espera (não se aplica só uma parte das áreas)
+  const pendentes = todas.filter(c => !bloqueios.some(b => b.g.id === c.grupo_id));
   if(!pendentes.length){ renderAll(); await showAlert(bloqueios.length ? avisoContagemBloqueada(bloqueios) : 'Não há contagens por aplicar.'); return; }
   if(!(await showConfirm(`Aplicar ao estoque ${pendentes.length} contagem(ns) enviada(s) pela equipa?`))) return;
   try{ if(!(await aplicarContagens(pendentes))) return; }
@@ -3608,15 +3614,19 @@ function renderAvisosEstoque(obsMap){
   let h = '';
   const todasPendentes = contagens.filter(c => c.status === 'pendente');
   const bloqueios = todasPendentes.map(contagemBloqueada).filter(Boolean);
-  [...new Set(bloqueios.map(b => b.g))].forEach(g => {
-    const doGrupo = bloqueios.filter(b => b.g === g);
+  // um só quadro por grupo com compra por fechar: junta todas as contagens novas desse grupo
+  const gruposComCompra = [...new Set(bloqueios.map(b => b.g))];
+  gruposComCompra.forEach(g => {
+    const novas = todasPendentes.filter(c => c.grupo_id === g.id);
+    const faltam = bloqueios.find(b => b.g === g).faltam;
     h += `<div class="card" style="margin-bottom:12px;border-color:var(--danger-text);">
-      <div style="font-weight:700;color:var(--danger-text);margin-bottom:6px;">⚠️ Há uma contagem nova de "${escContagem(g.nome)}", mas ainda tens ${doGrupo[0].faltam} item(ns) por comprar</div>
-      <div class="save-note" style="margin-bottom:8px;">${doGrupo.map(b => `${escContagem(b.c.area || '')} (${escContagem((b.c.usuario_email||'?').split('@')[0])}, ${quandoContagem(b.c.criado_em)})`).join(' · ')}. A contagem nova fica à espera até finalizares esta compra.</div>
-      <div class="row" style="gap:8px;"><button class="btn" onclick="verCompra('${g.id}')">Ver compra</button>
-      <button class="btn secondary" onclick="finalizarGrupoCompra('${g.id}')">Finalizar pedido</button></div></div>`;
+      <div style="font-weight:700;margin-bottom:6px;">Há contagem nova · ${escContagem(g.nome)}</div>
+      <div class="save-note" style="margin-bottom:6px;">${novas.map(c => `${escContagem(c.area || c.grupo_nome)} (${escContagem((c.usuario_email||'?').split('@')[0])}, ${quandoContagem(c.criado_em)})`).join(' · ')}</div>
+      <div style="margin-bottom:10px;">A lista de compras ainda é a da contagem de <strong>${diaDaLista(g)}</strong> (${faltam} por marcar).</div>
+      <div class="row" style="gap:8px;flex-wrap:wrap;"><button class="btn" onclick="comecarListaNova('${g.id}')">Começar a lista nova</button>
+      <button class="btn secondary" onclick="verCompra('${g.id}')">Continuar com a antiga</button></div></div>`;
   });
-  const pendentes = todasPendentes.filter(c => !bloqueios.some(b => b.c === c));
+  const pendentes = todasPendentes.filter(c => !gruposComCompra.some(g => g.id === c.grupo_id));
   if(pendentes.length){
     h += `<div class="card" style="margin-bottom:12px;border-color:var(--danger-text);">
       <div style="font-weight:700;color:var(--danger-text);margin-bottom:6px;">⚠️ A equipa enviou contagens que ainda não estão no estoque</div>
@@ -3630,6 +3640,47 @@ function renderAvisosEstoque(obsMap){
       <button class="btn" onclick="reporUltimaContagem()">↩ Repor última contagem</button></div>`;
   }
   el.innerHTML = h;
+}
+
+// de que dia é a contagem que está a fazer a lista de compras de um grupo
+function diaDaLista(g){
+  const datas = contagensReaisDesdeUltimoZero(g).map(c => new Date(c.criado_em));
+  if(!datas.length) return '';
+  return new Date(Math.max(...datas)).toLocaleDateString('pt-PT', {weekday:'long', day:'2-digit', month:'2-digit'});
+}
+
+// Fecha a compra antiga e aplica as contagens novas num só passo. Não zera nada: o estoque passa a ter
+// os números contados; o que não foi contado fica como estava. Os valores de antes vão para o histórico.
+async function comecarListaNova(grupoId){
+  const g = grupos.find(x => x.id === grupoId);
+  if(!g) return;
+  cancelarFinalizacao();
+  try{ await recarregarQtdEContagens(); }
+  catch(e){ await showAlert('Não consegui ler a base de dados. Verifica a internet e tenta de novo.'); return; }
+  const novas = contagens.filter(c => c.status === 'pendente' && c.grupo_id === g.id);
+  if(!novas.length){ renderAll(); await showAlert('Já não há contagem nova à espera.'); return; }
+  const faltam = listaDoGrupo(g).porMarcar.length;
+  const linhas = novas.map(c => `• ${c.area || c.grupo_nome} (${(c.usuario_email||'?').split('@')[0]}, ${quandoContagem(c.criado_em)})`).join('\n');
+  const ok = await showConfirm(`Começar a lista nova do "${g.nome}"?\n\nEntram estas contagens:\n${linhas}\n\nA lista antiga é fechada${faltam ? ` (${faltam} item(ns) sem visto: o que continuar abaixo do mínimo volta a aparecer)` : ''}. O estoque passa a ter os números contados.`);
+  if(!ok) return;
+
+  if(!(await registarHistoricoAntesDeZerar(produtos.filter(p => produtoPertenceAoGrupo(g, p)), `${g.nome} (finalização de pedido)`, g.id))){
+    await showAlert('Não consegui guardar o histórico, por isso nada mudou. Verifica a internet e tenta de novo.');
+    return;
+  }
+  try{
+    await apagarMarcas('grupo_id=eq.' + encodeURIComponent(g.id));
+    comprasMarcadas = comprasMarcadas.filter(m => m.grupo_id !== g.id);
+  }catch(e){}
+  try{
+    if(!(await aplicarContagens(novas))) return;
+  }catch(e){
+    renderAll();
+    await showAlert('A compra antiga ficou fechada, mas não consegui aplicar a contagem. Carrega em "Aplicar agora".');
+    return;
+  }
+  renderAll();
+  verCompra(g.id);
 }
 
 // ---------- lista de compras: vistos guardados na base ----------
