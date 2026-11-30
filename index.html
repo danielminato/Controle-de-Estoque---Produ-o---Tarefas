@@ -3176,10 +3176,16 @@ function renderEstoque(){
       && !novasDoGrupo.some(c => (c.itens||[]).some(it => it.produto_id === l.p.id)));
 
     const nomesAreasDoProduto = p => (p.areaIds||[]).map(id => nomeArea(id)).filter(Boolean).join('/') || '—';
-    const avisoAreas = escondidosPorNaoContado.length > 0
-      ? `<div class="save-note" style="margin-bottom:14px;border-color:var(--danger-text);color:var(--danger-text);">⚠️ ${escondidosPorNaoContado.length} produto(s) escondido(s) desta lista por ainda não terem sido recontados desde a última finalização deste grupo: <strong>${escondidosPorNaoContado.map(l => `${l.p.nome} (${nomesAreasDoProduto(l.p)})`).join(', ')}</strong>. Pede para recontarem antes de comprar.</div>`
+    // logo depois de fechar uma compra ainda não há contagem nova: não é um alerta, é só esperar
+    const aEsperaDeContagem = !contagensReais.length && !!ultimoZeroDoGrupo(g);
+    const avisoAreas = escondidosPorNaoContado.length > 0 && !aEsperaDeContagem
+      ? `<div class="save-note" style="margin-bottom:14px;border-color:var(--danger-text);color:var(--danger-text);">⚠️ ${escondidosPorNaoContado.length} produto(s) escondido(s) desta lista por ainda não terem sido recontados desde a última compra fechada: <strong>${escondidosPorNaoContado.map(l => `${l.p.nome} (${nomesAreasDoProduto(l.p)})`).join(', ')}</strong>. Pede para recontarem antes de comprar.</div>`
       : '';
 
+    if(aEsperaDeContagem){
+      content.innerHTML = '<div class="empty">✅ Compra fechada. A lista nova aparece quando entrar a próxima contagem. Os números da última estão em "Ver por área".</div>';
+      return;
+    }
     if(paraComprar.length === 0){
       content.innerHTML = avisoAreas || '<div class="empty">Nada a comprar deste grupo de momento.</div>';
       return;
@@ -3200,9 +3206,9 @@ function renderEstoque(){
       <div class="row between" style="margin-bottom:14px;">
         <div><h3>${g.nome} — o que falta comprar (${porMarcar.length} de ${paraComprar.length})</h3>
         <div class="save-note">Lista da contagem de ${diaDaLista(g)}</div></div>
-        ${haCompraPorFechar ? '' : `<button class="btn secondary" style="border-color:var(--danger-text);color:var(--danger-text);" onclick="finalizarGrupoCompra('${g.id}')">Finalizar pedido (zerar contagem do grupo)</button>`}
+        ${haCompraPorFechar ? '' : `<button class="btn secondary" onclick="finalizarGrupoCompra('${g.id}')">Fechar compra</button>`}
       </div>
-      ` + (porMarcar.length ? '' : '<div class="card" style="margin-bottom:14px;">✅ Está tudo comprado. Se o pedido não finalizou sozinho, carrega em "Finalizar pedido".</div>') + Object.keys(porFornecedor).map(fid => {
+      ` + (porMarcar.length ? '' : '<div class="card" style="margin-bottom:14px;">✅ Está tudo comprado. Se a compra não fechou sozinha, carrega em "Fechar compra".</div>') + Object.keys(porFornecedor).map(fid => {
       const f = fornecedores.find(x => x.id === fid);
       const nome = f ? f.nome : 'Sem fornecedor definido';
       const dia = f && (f.diasEntrega||[]).length ? f.diasEntrega.join(", ") : null;
@@ -3712,7 +3718,7 @@ function contagemBloqueada(c){
 }
 function avisoContagemBloqueada(bloqueios){
   const nomes = [...new Set(bloqueios.map(b => `"${b.g.nome}" (faltam ${b.faltam} item(ns))`))].join('; ');
-  return `Há uma contagem nova, mas a compra anterior ainda está aberta: ${nomes}.\n\nMarca o que falta ou carrega em "Finalizar pedido". Só depois a contagem nova pode ser aplicada.`;
+  return `Há uma contagem nova, mas a compra anterior ainda está aberta: ${nomes}.\n\nMarca o que falta ou carrega em "Começar a lista nova". Só depois a contagem nova pode ser aplicada.`;
 }
 function verCompra(grupoId){
   ativarView('estoque');
@@ -3762,7 +3768,7 @@ function verificarCompraCompleta(grupoId){
   const box = document.createElement('div');
   box.id = 'avisoFinalizacao';
   box.style.cssText = 'position:fixed;left:12px;right:12px;bottom:16px;z-index:9999;max-width:520px;margin:0 auto;background:var(--terracotta-dark);color:#fff;border-radius:12px;padding:14px 16px;display:flex;gap:12px;align-items:center;justify-content:space-between;';
-  box.innerHTML = '<span>✅ Compraste tudo. A finalizar o pedido…</span><button class="btn secondary" type="button">Anular</button>';
+  box.innerHTML = '<span>✅ Compraste tudo. A fechar a compra…</span><button class="btn secondary" type="button">Anular</button>';
   box.querySelector('button').onclick = cancelarFinalizacao;
   document.body.appendChild(box);
   finalizacaoAgendada = setTimeout(() => { cancelarFinalizacao(); finalizarGrupoCompra(grupoId, true); }, 7000);
@@ -3772,51 +3778,39 @@ async function apagarMarcas(filtro){
   if(!res.ok) throw new Error('Falha ao limpar os vistos');
 }
 
+// Fechar uma compra NUNCA zera o estoque: fica a última contagem até chegar a seguinte.
+// Só regista o fecho (é a partir daí que se espera uma contagem nova) e limpa os vistos.
 async function finalizarGrupoCompra(grupoId, automatico){
   const g = grupos.find(x => x.id === grupoId);
   if(!g) return;
   cancelarFinalizacao();
   try{ await recarregarQtdEContagens(); }
   catch(e){ await showAlert('Não consegui ler a base de dados. Verifica a internet e tenta de novo.'); return; }
-  const todosAfetados = produtos.filter(p => produtoPertenceAoGrupo(g, p));
-  if(todosAfetados.length === 0){ await showAlert('Nenhum produto associado a este grupo.'); return; }
 
-  // Só zera produtos que ELES MESMOS foram realmente recontados desde o último "Finalizar
-  // pedido" deste grupo — produtos ainda não recontados mantêm o valor atual, para não
-  // aparecerem como "sem estoque"/precisando de compra total sem uma contagem real por trás.
   const contagensReais = contagensReaisDesdeUltimoZero(g);
-  const afetados = todosAfetados.filter(p => produtoFoiRecontado(p, contagensReais));
-  const ignorados = todosAfetados.filter(p => !afetados.includes(p));
-
-  if(afetados.length === 0){
-    await showAlert(`Nenhum produto do grupo "${g.nome}" foi recontado desde a última finalização — nada para zerar. Pede para recontarem as áreas primeiro.`);
+  const afetados = produtos.filter(p => produtoPertenceAoGrupo(g, p) && produtoFoiRecontado(p, contagensReais));
+  if(!contagensReais.length || !afetados.length){
+    await showAlert(`Não há compra aberta no grupo "${g.nome}".`);
     return;
-  }
-
-  let aviso = '';
-  if(ignorados.length > 0){
-    aviso = `\n\n⚠️ ${ignorados.length} produto(s) NÃO serão zerados por ainda não terem sido recontados: ${ignorados.map(p => p.nome).join(', ')}. Esses mantêm o valor atual em estoque.`;
   }
 
   if(!automatico){
     const faltam = listaDoGrupo(g).porMarcar.length;
-    const ok = await showConfirm(`${faltam ? `⚠️ Ainda tens ${faltam} item(ns) por marcar.\n\n` : ''}Isto vai colocar "Em estoque" de volta a 0 em ${afetados.length} produto(s) do grupo "${g.nome}" (das áreas já recontadas), para a próxima contagem começar do zero.${aviso}\n\nOs valores atuais ficam guardados no histórico (aba Contagens). Os outros grupos não são afetados. Esta ação não tem "desfazer". Continuar?`);
+    const ok = await showConfirm(`${faltam ? `⚠️ Ainda tens ${faltam} item(ns) por marcar.\n\n` : ''}Fechar a compra do "${g.nome}"?\n\nO estoque não muda: fica a última contagem. A lista nova aparece quando entrar a próxima.`);
     if(!ok) return;
   }
 
   if(!(await registarHistoricoAntesDeZerar(afetados, `${g.nome} (finalização de pedido)`, g.id))){
-    await showAlert('Não consegui guardar o histórico, por isso o pedido NÃO foi finalizado. Verifica a internet e tenta de novo.');
+    await showAlert('Não consegui guardar o histórico, por isso a compra NÃO foi fechada. Verifica a internet e tenta de novo.');
     return;
   }
-  afetados.forEach(p => { p.qtdAtual = 0; });
-  if(!(await gravarQuantidades(afetados))) return;
   try{
     await apagarMarcas('grupo_id=eq.' + encodeURIComponent(g.id));
     comprasMarcadas = comprasMarcadas.filter(m => m.grupo_id !== g.id);
   }catch(e){}
   try{ await recarregarQtdEContagens(); }catch(e){}
   renderAll();
-  await showAlert(`Pedido do "${g.nome}" finalizado. ${afetados.length} produto(s) das áreas recontadas foram zerados.${ignorados.length > 0 ? ' '+ignorados.length+' produto(s) de áreas ainda não recontadas foram mantidos como estavam.' : ''}`);
+  await showAlert(`Compra do "${g.nome}" fechada. O estoque ficou como estava.`);
   const emEspera = contagens.filter(c => c.status === 'pendente' && c.grupo_id === g.id);
   if(emEspera.length && await showConfirm(`Há uma contagem nova do "${g.nome}" à espera. Aplicar agora?`)){
     try{ if(await aplicarContagens(emEspera)) renderAll(); }
