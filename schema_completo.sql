@@ -281,6 +281,8 @@ create table if not exists impasto_producoes (
   data_biga date not null,
   alvo int, farinha_g int, bolas_reaprov int default 0, bolas_previstas int,
   bolas_rendidas int, bolas_sobra int,
+  panetos_previstos int not null default 0, panetos_reaprov int not null default 0,  -- panetos de 150 g (Nutella)
+  panetos_rendidos int, panetos_sobra int,
   quantidades jsonb,            -- pesos calculados no momento
   checklist jsonb default '{}', -- {item: {feito, por, em}}
   biga_feita_em timestamptz, massa_batida_em timestamptz,
@@ -290,6 +292,7 @@ create table if not exists impasto_producoes (
 create table if not exists impasto_lotes (
   id uuid primary key default gen_random_uuid(),
   data_batida date not null, bolas int not null default 0,
+  panetos int not null default 0,  -- panetos de 150 g (Nutella)
   producao_id uuid references impasto_producoes(id) on delete set null,
   atualizado_por text, atualizado_em timestamptz default now()
 );

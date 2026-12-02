@@ -5964,15 +5964,18 @@ const IMPASTO = (function(){
 
   /* ---------- estado ---------- */
   const PADRAO = { ball: 290, margin: 0, yeast: 1, maxFlour: 10, reuseMax: 50, reuseYeastAbove: 40, yeastLowPct: 0.1, readyOff: 2, validDays: 2, interval: 1, pctAlmoco: 20, servico: { almIni: '12:00', almFim: '15:00', jantIni: '18:30', jantFim: '22:00', almPontaIni: '13:00', almPontaFim: '14:30', jantPontaIni: '20:00' } };
-  let C = { ...PADRAO }, DEM = vazioDem(), LOTES = [], PRODS = [];
+  // panetos de 150 g (pizza de Nutella): mesma massa, mesmo processo; o dono define quantos por dia da semana
+  PADRAO.pan = 150; PADRAO.panetoDia = 10;
+  let C = { ...PADRAO }, DEM = vazioDem(), DEMP = vazioDemP(), LOTES = [], PRODS = [];
   // previsão = total de bolas por dia da semana (null = sem previsão); o split almoço/jantar usa só a regra pctAlmoco
   function vazioDem(){ return Array.from({ length: 7 }, () => null); }
+  // panetos por dia: por omissão 10 em todos os dias (null = sem panetos nesse dia)
+  function vazioDemP(){ return Array.from({ length: 7 }, () => PADRAO.panetoDia); }
   const previsaoVazia = () => DEM.every(x => x == null);
-  const procura = (dia, slot) => {
-    const t = Math.max(0, Math.floor(num(DEM[dia])));
-    const alm = Math.round(t * C.pctAlmoco / 100);
-    return slot === 0 ? alm : t - alm;
-  };
+  const temPanetos = () => DEMP.some(x => x != null && num(x) > 0);
+  const divide = (t, slot) => { const alm = Math.round(t * C.pctAlmoco / 100); return slot === 0 ? alm : t - alm; };
+  const procura = (dia, slot) => divide(Math.max(0, Math.floor(num(DEM[dia]))), slot);
+  const procuraP = (dia, slot) => divide(Math.max(0, Math.floor(num(DEMP[dia]))), slot);
   // janela para bolear: 17 a 22 h depois de a biga ir para o frio
   const janelaBolear = desde => {
     const a = new Date(desde.getTime() + 17 * 3600000), b = new Date(desde.getTime() + 22 * 3600000);
@@ -5989,7 +5992,7 @@ const IMPASTO = (function(){
     if(r){
       // só o peso da bola e a farinha por batida são regras editáveis; a receita (percentagens) é fixa
       C = { ...PADRAO, ball: num(r.peso_bola, 290), maxFlour: num(r.farinha_max_kg, 10), reuseMax: Math.min(100, Math.max(0, num(r.reaprov_max_pct, PADRAO.reuseMax))) };
-      DEM = vazioDem();
+      DEM = vazioDem(); DEMP = vazioDemP();
       // formato novo {pctAlmoco, dias:[{dia,total}]}; o antigo era uma lista com almoco/jantar por dia
       const pv = r.previsao, lista = Array.isArray(pv) ? pv : ((pv && pv.dias) || []);
       if(pv && !Array.isArray(pv) && pv.pctAlmoco != null) C.pctAlmoco = num(pv.pctAlmoco, PADRAO.pctAlmoco);
@@ -5998,8 +6001,11 @@ const IMPASTO = (function(){
       const rg = (pv && !Array.isArray(pv) && pv.regras) || {};
       C.reuseYeastAbove = Math.min(100, Math.max(0, num(rg.reuseYeastAbove, PADRAO.reuseYeastAbove)));
       C.yeastLowPct = Math.min(1, Math.max(0, num(rg.yeastLowPct, PADRAO.yeastLowPct)));
+      C.pan = Math.max(50, num(rg.pan, PADRAO.pan));
       lista.forEach(p => {
         if(!p || !(p.dia >= 0 && p.dia <= 6)) return;
+        // panetos: campo ausente = valor de origem (10); vazio = sem panetos nesse dia
+        if(p.panetos !== undefined) DEMP[p.dia] = (p.panetos == null || p.panetos === '') ? null : Math.max(0, Math.floor(num(p.panetos)));
         const t = p.total != null ? p.total : ((p.almoco == null && p.jantar == null) ? null : num(p.almoco) + num(p.jantar));
         DEM[p.dia] = (t == null || t === '') ? null : num(t);
       });
@@ -6010,13 +6016,22 @@ const IMPASTO = (function(){
   /* ---------- cálculo ---------- */
   const factor = () => (500 + 220 + 2 + C.yeast + 140 + 15) / 500;
   // bolas vencidas que podem mesmo entrar na massa: no máximo reuseMax % das bolas a produzir (o resto descarta-se)
-  const reaproveitaveis = (target, vencidas) => Math.min(Math.max(0, Math.floor(vencidas || 0)), Math.floor(Math.max(0, target) * C.reuseMax / 100 + 1e-9));
-  function quantities(target, reuse){
-    const ball = C.ball, reuseMass = reuse * ball, freshNeed = Math.max(0, target * ball - reuseMass);
+  // O limite é em massa: bolas e panetos vencidos somam-se pelo peso (bolas primeiro, depois panetos). Devolve { b, p }.
+  const reaproveitaveis = (target, vencidas, tp, vencP) => {
+    const vb = Math.max(0, Math.floor(vencidas || 0)), vp = Math.max(0, Math.floor(vencP || 0));
+    const maxMass = (Math.max(0, target) * C.ball + Math.max(0, tp || 0) * C.pan) * C.reuseMax / 100;
+    const b = Math.min(vb, Math.floor(maxMass / C.ball + 1e-9));
+    const p = Math.min(vp, Math.floor(Math.max(0, maxMass - b * C.ball) / C.pan + 1e-9));
+    return { b, p, maxMass };
+  };
+  // target/reuse = bolas de C.ball g; tp/rp = panetos de C.pan g (mesma massa). Os panetos saem primeiro da massa; o resto é bolas.
+  function quantities(target, reuse, tp, rp){
+    tp = tp || 0; rp = rp || 0;
+    const ball = C.ball, pan = C.pan, reuseMass = reuse * ball + rp * pan, freshNeed = Math.max(0, target * ball + tp * pan - reuseMass);
     const F = freshNeed > 0 ? Math.ceil(freshNeed / factor() / 10) * 10 : 0;
-    const q = { flour: F, bWater: Math.round(F * 0.44), bYeast: F * 0.004, mWater: Math.round(F * 0.28), mYeast: F * C.yeast / 500, salt: Math.round(F * 0.03), reuse, reuseMass };
+    const q = { flour: F, bWater: Math.round(F * 0.44), bYeast: F * 0.004, mWater: Math.round(F * 0.28), mYeast: F * C.yeast / 500, salt: Math.round(F * 0.03), reuse, reuseP: rp, reuseMass, panetos: tp, pan };
     q.fresh = F * factor(); q.total = q.fresh + reuseMass;
-    q.balls = Math.floor(q.total / ball + 1e-9);
+    q.balls = Math.max(0, Math.floor((q.total - tp * pan) / ball + 1e-9));
     q.reusePct = q.total > 0 ? reuseMass / q.total * 100 : 0;
     // com muita massa velha (já fermentada) na massa final, o fermento da fase final baixa de 1 g para 0,5 g por 500 g de farinha (0,2% -> 0,1%)
     q.mYeastNormal = q.mYeast;
@@ -6032,7 +6047,8 @@ const IMPASTO = (function(){
     const n = Math.floor(s / 2), r = relDay(n), d = serviceDate(B, s);
     return (r ? r[0].toUpperCase() + r.slice(1) + ' (' + dLabel(d) + ')' : dLabel(d)) + ' · ' + serviceName(s);
   }
-  function plan(B, lotsIn){
+  function plan(B, lotsIn, dem0){
+    const procuraF = dem0 || procura;
     const ro = C.readyOff, vd = C.validDays;
     const lots = lotsIn.filter(l => l.d && num(l.q) > 0).map((l, i) => {
       const k = diff(parse(l.d), B);
@@ -6045,7 +6061,7 @@ const IMPASTO = (function(){
     const rows = []; let need = 0, short = 0;
     for(let s = 2; s <= coverEnd; s++){
       const d = serviceDate(B, s);
-      const dem = procura(wd(d), s % 2);
+      const dem = procuraF(wd(d), s % 2);
       let left = dem; const src = [];
       for(const l of active){
         if(left <= 0) break;
@@ -6076,15 +6092,23 @@ const IMPASTO = (function(){
     if(campo === 'reuseMax') v = Math.min(100, Math.max(0, v));
     if(campo === 'reuseYeastAbove') v = Math.min(100, Math.max(0, v));
     if(campo === 'yeastLowPct') v = Math.min(1, Math.max(0, v));
+    if(campo === 'pan' && v < 50) v = PADRAO.pan;
     const antes = C[campo]; C[campo] = v;
     try{
-      if(campo === 'reuseYeastAbove' || campo === 'yeastLowPct') await enviar('PATCH', 'impasto_config?id=eq.principal', { previsao: previsaoJson() });
+      if(campo === 'reuseYeastAbove' || campo === 'yeastLowPct' || campo === 'pan') await enviar('PATCH', 'impasto_config?id=eq.principal', { previsao: previsaoJson() });
       else await enviar('PATCH', 'impasto_config?id=eq.principal', { [COLUNA[campo]]: v });
     }
     catch(e){ C[campo] = antes; avisarErroGravar(); }
     renderAdmin();
   }
-  const previsaoJson = () => ({ pctAlmoco: C.pctAlmoco, servico: C.servico, regras: { reuseYeastAbove: C.reuseYeastAbove, yeastLowPct: C.yeastLowPct }, dias: DEM.map((total, dia) => ({ dia, total })) });
+  const previsaoJson = () => ({ pctAlmoco: C.pctAlmoco, servico: C.servico, regras: { reuseYeastAbove: C.reuseYeastAbove, yeastLowPct: C.yeastLowPct, pan: C.pan }, dias: DEM.map((total, dia) => ({ dia, total, panetos: DEMP[dia] })) });
+  async function previsaoP(i, valor){
+    const anterior = DEMP[i];
+    DEMP[i] = valor === '' ? null : Math.max(0, Math.floor(num(valor)));
+    try{ await enviar('PATCH', 'impasto_config?id=eq.principal', { previsao: previsaoJson() }); }
+    catch(e){ DEMP[i] = anterior; avisarErroGravar(); }
+    renderAdmin();
+  }
   async function servicoHora(campo, valor){
     if(!/^\d{1,2}:\d{2}$/.test(valor || '')){ renderAdmin(); return; }
     const antes = C.servico; C.servico = { ...C.servico, [campo]: valor };
@@ -6131,31 +6155,32 @@ const IMPASTO = (function(){
     renderAdmin();
   }
   async function zerarStock(){
-    const lotes = LOTES.filter(l => num(l.bolas) > 0);
+    const lotes = LOTES.filter(l => num(l.bolas) > 0 || num(l.panetos) > 0);
     if(!lotes.length){ await showAlert('O stock de massa já está a zero.'); return; }
-    if(!(await showConfirm(`Zerar o stock de massa? Vai apagar ${lotes.length} lote(s), ${fmtN(lotes.reduce((a, l) => a + num(l.bolas), 0))} bolas no total. Não tem "desfazer".`))) return;
+    if(!(await showConfirm(`Zerar o stock de massa? Vai apagar ${lotes.length} lote(s), ${fmtN(lotes.reduce((a, l) => a + num(l.bolas), 0))} bolas e ${fmtN(lotes.reduce((a, l) => a + num(l.panetos), 0))} panetos no total. Não tem "desfazer".`))) return;
     try{ for(const l of LOTES) await enviar('DELETE', `impasto_lotes?id=eq.${l.id}`); await carregarBase(); }
     catch(e){ await avisarErroGravar(); }
     renderAdmin();
   }
-  async function editarLote(id, valor){
+  async function editarLote(id, valor, campo){
+    campo = campo || 'bolas';
     const l = LOTES.find(x => x.id === id); if(!l) return;
-    const v = Math.max(0, Math.floor(num(valor))), antes = l.bolas; l.bolas = v;
-    try{ await enviar('PATCH', `impasto_lotes?id=eq.${id}`, { bolas: v, atualizado_por: usuarioAtualEmail, atualizado_em: new Date().toISOString() }); }
-    catch(e){ l.bolas = antes; avisarErroGravar(); }
+    const v = Math.max(0, Math.floor(num(valor))), antes = l[campo]; l[campo] = v;
+    try{ await enviar('PATCH', `impasto_lotes?id=eq.${id}`, { [campo]: v, atualizado_por: usuarioAtualEmail, atualizado_em: new Date().toISOString() }); }
+    catch(e){ l[campo] = antes; avisarErroGravar(); }
     renderAdmin();
   }
   async function apagarLote(id){
     const l = LOTES.find(x => x.id === id); if(!l) return;
-    if(!(await showConfirm(`Apagar o lote de ${dLabel(parse(l.data_batida))} (${fmtN(l.bolas)} bolas)? Não tem "desfazer".`))) return;
+    if(!(await showConfirm(`Apagar o lote de ${dLabel(parse(l.data_batida))} (${fmtN(l.bolas)} bolas e ${fmtN(l.panetos)} panetos)? Não tem "desfazer".`))) return;
     try{ await enviar('DELETE', `impasto_lotes?id=eq.${id}`); LOTES = LOTES.filter(x => x.id !== id); }
     catch(e){ avisarErroGravar(); }
     renderAdmin();
   }
   async function novoLote(){
-    const d = el('impNovoLoteData').value, n = Math.max(0, Math.floor(num(el('impNovoLoteQtd').value)));
-    if(!d || n <= 0){ await showAlert('Indica o dia em que a massa foi batida e quantas bolas há.'); return; }
-    try{ await enviar('POST', 'impasto_lotes', { id: novoId(), data_batida: d, bolas: n, atualizado_por: usuarioAtualEmail }); await carregarBase(); }
+    const d = el('impNovoLoteData').value, n = Math.max(0, Math.floor(num(el('impNovoLoteQtd').value))), np = Math.max(0, Math.floor(num(el('impNovoLotePan').value)));
+    if(!d || (n <= 0 && np <= 0)){ await showAlert('Indica o dia em que a massa foi batida e quantas bolas e/ou panetos há.'); return; }
+    try{ await enviar('POST', 'impasto_lotes', { id: novoId(), data_batida: d, bolas: n, panetos: np, atualizado_por: usuarioAtualEmail }); await carregarBase(); }
     catch(e){ await avisarErroGravar(); }
     renderAdmin();
   }
@@ -6163,7 +6188,8 @@ const IMPASTO = (function(){
     const F0 = C.maxFlour * 1000;
     const campo =(rot, k, tipo, passo, extra) => `<div><label class="field">${rot}<input type="${tipo}" ${passo ? 'step="' + passo + '"' : ''} value="${esc(C[k])}" onchange="IMPASTO.regra('${k}',this.value)"></label>${extra ? '<div class="save-note">' + extra + '</div>' : ''}</div>`;
     const dem = DIAS_L.map((n, i) => `<tr><td>${n}</td>
-      <td><input type="number" min="0" step="1" inputmode="numeric" style="width:110px;" value="${DEM[i] == null ? '' : DEM[i]}" onchange="IMPASTO.previsao(${i},this.value)"></td></tr>`).join('');
+      <td><input type="number" min="0" step="1" inputmode="numeric" style="width:110px;" value="${DEM[i] == null ? '' : DEM[i]}" onchange="IMPASTO.previsao(${i},this.value)"></td>
+      <td><input type="number" min="0" step="1" inputmode="numeric" style="width:110px;" value="${DEMP[i] == null ? '' : DEMP[i]}" onchange="IMPASTO.previsaoP(${i},this.value)"></td></tr>`).join('');
     const fechadas = PRODS.filter(p => p.bolas_rendidas != null && p.bolas_sobra != null);
     const sumR = fechadas.reduce((a, p) => a + num(p.bolas_rendidas), 0), sumS = fechadas.reduce((a, p) => a + num(p.bolas_sobra), 0);
     const pct = sumR > 0 ? sumS / sumR * 100 : 0;
@@ -6188,6 +6214,7 @@ const IMPASTO = (function(){
       <td>${fmtN(reu)} (${fmtN(rp, 1)}%)</td>
       <td><input type="number" min="0" step="1" style="width:76px;" value="${p.bolas_rendidas == null ? '' : p.bolas_rendidas}" onchange="IMPASTO.editarProd('${p.id}','bolas_rendidas',this.value)"></td>
       <td><input type="number" min="0" step="1" style="width:76px;" value="${p.bolas_sobra == null ? '' : p.bolas_sobra}" onchange="IMPASTO.editarProd('${p.id}','bolas_sobra',this.value)"></td>
+      <td>${num(p.panetos_previstos) > 0 || p.panetos_rendidos != null ? `${fmtN(num(p.panetos_previstos))} prev.<br><input type="number" min="0" step="1" style="width:66px;" title="Renderam" value="${p.panetos_rendidos == null ? '' : p.panetos_rendidos}" onchange="IMPASTO.editarProd('${p.id}','panetos_rendidos',this.value)"> <input type="number" min="0" step="1" style="width:66px;" title="Sobraram" value="${p.panetos_sobra == null ? '' : p.panetos_sobra}" onchange="IMPASTO.editarProd('${p.id}','panetos_sobra',this.value)">` : '<span class="save-note">—</span>'}</td>
       <td><button class="icon-btn danger" onclick="IMPASTO.apagarProd('${p.id}')">apagar</button></td></tr>`; }).join('');
     const regrasHtml = `
       <div class="card" style="margin-bottom:14px;">
@@ -6198,6 +6225,7 @@ const IMPASTO = (function(){
         <h3 style="font-size:16px;margin-bottom:10px;">Regras</h3>
         <div class="field-row">
           ${campo('Peso da bola (g)', 'ball', 'number', 1, 'Aceita de ' + fmtN(C.ball - 5) + ' a ' + fmtN(C.ball + 5) + ' g por bola.')}
+          ${campo('Peso do paneto (g)', 'pan', 'number', 1, 'Panetos para a pizza de Nutella: saem da mesma massa, a ' + fmtN(C.pan) + ' g. Entram no cálculo da farinha como massa.')}
           ${campo('Farinha por batida (kg)', 'maxFlour', 'number', 0.5, 'Base da receita e máximo da masseira. Todos os cálculos partem daqui; acima disto a app manda dividir em batidas iguais.')}
           ${campo('Fermento reduzido quando as vencidas passam de (% da massa)', 'reuseYeastAbove', 'number', 1, 'Acima deste valor o fermento da massa final baixa (campo ao lado).')}
           ${campo('Fermento da massa final nesse caso (% da farinha)', 'yeastLowPct', 'number', 0.05, 'Normal: 0,2%. Com muita massa velha, que já traz fermentação, usa-se menos.')}
@@ -6226,7 +6254,8 @@ const IMPASTO = (function(){
       <div class="card" style="margin-bottom:14px;">
         <h3 style="font-size:16px;margin-bottom:6px;">Previsão de vendas (bolas)</h3>
         <div class="save-note" style="margin-bottom:10px;">Total de bolas que se vendem em cada dia. ${previsaoVazia() ? '<b style="color:var(--danger-text);">Está vazia: enquanto não preencheres, o planeador não calcula e pede à equipa que te avise.</b>' : 'Em branco = sem previsão nesse dia.'}</div>
-        <table><thead><tr><th>Dia</th><th>Bolas no dia</th></tr></thead><tbody>${dem}</tbody></table>
+        <table><thead><tr><th>Dia</th><th>Bolas no dia</th><th>Panetos de ${fmtN(C.pan)} g no dia (nível)</th></tr></thead><tbody>${dem}</tbody></table>
+        <div class="save-note" style="margin-top:6px;">Panetos (pizza de Nutella): quantidade mínima a ter em cada dia, com a mesma lógica das bolas (mesmo prazo, mesmo reaproveitamento, mesma massa). Em branco = sem panetos nesse dia. Valor de origem: 10 por dia.</div>
         <label class="field" style="margin-top:12px;max-width:260px;">% das bolas do dia que saem ao almoço<input type="number" min="0" max="100" step="5" value="${esc(C.pctAlmoco)}" onchange="IMPASTO.pctAlmoco(this.value)"></label>
         <div class="save-note">Só serve para a app saber quantas bolas do dia saem antes de a massa nova ficar pronta. O resto sai ao jantar.</div>
       </div>
@@ -6248,10 +6277,12 @@ const IMPASTO = (function(){
     const ontemISO = iso(addDays(new Date(), -1));
     const lotesOrd = [...LOTES].sort((a, b) => (a.data_batida < b.data_batida ? 1 : -1));
     const noPrazo = LOTES.filter(l => l.data_batida >= ontemISO).reduce((a, l) => a + Math.max(0, num(l.bolas)), 0);
+    const noPrazoP = LOTES.filter(l => l.data_batida >= ontemISO).reduce((a, l) => a + Math.max(0, num(l.panetos)), 0);
     const linhasStock = lotesOrd.map(l => {
       const vale = l.data_batida >= ontemISO;
       return `<tr><td>${esc(dLabel(parse(l.data_batida)))}</td>
         <td><input type="number" min="0" step="1" style="width:76px;" value="${esc(l.bolas)}" onchange="IMPASTO.editarLote('${l.id}',this.value)"></td>
+        <td><input type="number" min="0" step="1" style="width:76px;" value="${esc(l.panetos || 0)}" onchange="IMPASTO.editarLote('${l.id}',this.value,'panetos')"></td>
         <td>${vale ? `<span class="badge ok">dentro do prazo até ${esc(dLabel(addDays(parse(l.data_batida), 2)))} (jantar)</span>` : '<span class="badge warn">vencido</span>'}</td>
         <td>${l.producao_id ? 'de uma produção' : 'indicado à mão'}</td>
         <td><button class="icon-btn danger" onclick="IMPASTO.apagarLote('${l.id}')">apagar</button></td></tr>`;
@@ -6259,11 +6290,12 @@ const IMPASTO = (function(){
     const stockHtml = `
       <div class="card" style="margin-bottom:14px;">
         <h3 style="font-size:16px;margin-bottom:6px;">Stock de massa</h3>
-        <div class="save-note" style="margin-bottom:10px;">Bolas por lote (dia em que a massa foi batida). Dentro do prazo agora: <b>${fmtN(noPrazo)}</b> bolas. É este stock que o planeador sugere à equipa quando vão fazer a biga.</div>
-        ${LOTES.length ? `<div style="overflow-x:auto;"><table><thead><tr><th>Batida</th><th>Bolas</th><th>Estado</th><th>Origem</th><th></th></tr></thead><tbody>${linhasStock}</tbody></table></div>` : '<p class="save-note">Sem lotes de massa registados.</p>'}
+        <div class="save-note" style="margin-bottom:10px;">Bolas por lote (dia em que a massa foi batida). Dentro do prazo agora: <b>${fmtN(noPrazo)}</b> bolas e <b>${fmtN(noPrazoP)}</b> panetos de ${fmtN(C.pan)} g. É este stock que o planeador sugere à equipa quando vão fazer a biga.</div>
+        ${LOTES.length ? `<div style="overflow-x:auto;"><table><thead><tr><th>Batida</th><th>Bolas</th><th>Panetos</th><th>Estado</th><th>Origem</th><th></th></tr></thead><tbody>${linhasStock}</tbody></table></div>` : '<p class="save-note">Sem lotes de massa registados.</p>'}
         <div style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;margin-top:12px;">
           <label class="field">Batida em<input type="date" id="impNovoLoteData" value="${esc(iso(new Date()))}"></label>
           <label class="field">Bolas<input type="number" min="0" step="1" id="impNovoLoteQtd" style="width:90px;"></label>
+          <label class="field">Panetos<input type="number" min="0" step="1" id="impNovoLotePan" style="width:90px;"></label>
           <button class="btn small" onclick="IMPASTO.novoLote()">+ Adicionar lote</button>
         </div>
       </div>`;
@@ -6275,7 +6307,7 @@ const IMPASTO = (function(){
     const porDia = diasSem.map(d => {
       const ps = PRODS.filter(p => diaDaMassa(p) === iso(d));
       const fech = ps.filter(p => p.bolas_rendidas != null), aberto = ps.filter(p => p.bolas_rendidas == null);
-      return { prod: fech.reduce((a, p) => a + num(p.bolas_rendidas), 0), venc: fech.reduce((a, p) => a + num(p.bolas_reaprov), 0),
+      return { pan: fech.reduce((a, p) => a + num(p.panetos_rendidos), 0), prod: fech.reduce((a, p) => a + num(p.bolas_rendidas), 0), venc: fech.reduce((a, p) => a + num(p.bolas_reaprov), 0),
                prodAb: aberto.reduce((a, p) => a + num(p.bolas_previstas), 0), vencAb: aberto.reduce((a, p) => a + num(p.bolas_reaprov), 0), temFech: fech.length > 0, temAb: aberto.length > 0, fechList: fech };
     });
     const totProd = porDia.reduce((a, x) => a + x.prod, 0), totVenc = porDia.reduce((a, x) => a + x.venc, 0);
@@ -6343,6 +6375,8 @@ const IMPASTO = (function(){
           <tbody>
             <tr><td style="text-align:left;" class="save-note">Previsão de vendas</td>${diasSem.map((d, i) => `<td class="save-note">${DEM[i] == null ? '—' : fmtN(DEM[i])}</td>`).join('')}<td class="save-note">${fmtN(totPrev)}</td></tr>
             <tr><td style="text-align:left;">Massa produzida</td>${porDia.map(x => `<td>${celula(x, 'prod', 'prodAb', false)}</td>`).join('')}<td><b>${fmtN(totProd)}</b></td></tr>
+            ${temPanetos() || porDia.some(x => x.pan > 0) ? `<tr><td style="text-align:left;" class="save-note">Panetos ${fmtN(C.pan)} g: nível</td>${diasSem.map((d, i) => `<td class="save-note">${DEMP[i] == null ? '—' : fmtN(DEMP[i])}</td>`).join('')}<td class="save-note">${fmtN(DEMP.reduce((a, x) => a + (x == null ? 0 : num(x)), 0))}</td></tr>
+            <tr><td style="text-align:left;">Panetos produzidos</td>${porDia.map(x => `<td>${x.temFech ? fmtN(x.pan) : '<span class="save-note">—</span>'}</td>`).join('')}<td><b>${fmtN(porDia.reduce((a, x) => a + x.pan, 0))}</b></td></tr>` : ''}
             <tr><td style="text-align:left;"><b>Massas vencidas</b></td>${porDia.map(x => `<td>${celula(x, 'venc', 'vencAb', true)}</td>`).join('')}<td><b>${fmtN(totVenc)}</b></td></tr>
           </tbody></table></div>
         <div class="save-note" style="margin-top:6px;">Só contam as bolas já feitas (massa fechada), no dia em que a massa é batida. "Massas vencidas" = bolas fora do prazo que foram reaproveitadas na massa final desse dia.</div>
@@ -6368,7 +6402,7 @@ const IMPASTO = (function(){
         <h3 style="font-size:16px;margin-bottom:10px;">Histórico de produções</h3>
         <div class="save-note" style="margin-bottom:10px;">Só tu vês quem fez cada parte. A equipa vê as produções em curso, mas sem nomes.</div>
         ${resumo}
-        ${PRODS.length ? `<div style="overflow-x:auto;"><table><thead><tr><th>Biga</th><th>Quem fez a biga</th><th>Quem bateu a massa</th><th>Farinha</th><th>Previstas</th><th>Reaproveitadas</th><th>Renderam</th><th>Sobraram</th><th></th></tr></thead><tbody>${linhas}</tbody></table></div>` : '<p class="save-note">Ainda não há produções registadas.</p>'}
+        ${PRODS.length ? `<div style="overflow-x:auto;"><table><thead><tr><th>Biga</th><th>Quem fez a biga</th><th>Quem bateu a massa</th><th>Farinha</th><th>Previstas</th><th>Reaproveitadas</th><th>Renderam</th><th>Sobraram</th><th>Panetos ${fmtN(C.pan)} g<div class="save-note" style="font-weight:400;">renderam · sobraram</div></th><th></th></tr></thead><tbody>${linhas}</tbody></table></div>` : '<p class="save-note">Ainda não há produções registadas.</p>'}
       </div>${zerarHtml}`;
     const tab = (id, rot) => `<button class="${abaAdmin === id ? 'active' : ''}" onclick="IMPASTO.aba('${id}')">${rot}</button>`;
     el('impastoAdmin').innerHTML = `<div class="toggle-group" style="margin-bottom:14px;max-width:360px;">${tab('regras', 'Regras e previsão')}${tab('hist', 'Histórico')}</div>` + (abaAdmin === 'hist' ? histHtml : regrasHtml);
@@ -6409,8 +6443,8 @@ const IMPASTO = (function(){
         const bigaFeita = !!p.biga_feita_em;
         const feitos = Object.keys(p.checklist || {}).length;
         return `<div class="card" style="margin-bottom:10px;"><div style="font-weight:600;">Biga de ${esc(dLabel(parse(p.data_biga)))}</div>
-          <div class="save-note">${fmtN(num(p.farinha_g) / 1000, 2)} kg de farinha · ${p.bolas_previstas == null ? '—' : fmtN(p.bolas_previstas)} bolas previstas · ${bigaFeita ? 'biga no frio desde ' + esc(hora(p.biga_feita_em)) : 'biga por fazer'}</div>
-          ${num((p.quantidades || {}).reuse) > 0 ? `<div style="margin-top:6px;font-weight:700;color:var(--danger-text);">🔶 Juntar ${fmtN(num(p.quantidades.reuse))} panetos vencidos na massa final</div>` : ''}
+          <div class="save-note">${fmtN(num(p.farinha_g) / 1000, 2)} kg de farinha · ${p.bolas_previstas == null ? '—' : fmtN(p.bolas_previstas)} bolas previstas${num(p.panetos_previstos) > 0 ? ` · ${fmtN(p.panetos_previstos)} panetos de ${fmtN(num((p.quantidades || {}).pan, C.pan))} g` : ''} · ${bigaFeita ? 'biga no frio desde ' + esc(hora(p.biga_feita_em)) : 'biga por fazer'}</div>
+          ${num((p.quantidades || {}).reuse) > 0 || num((p.quantidades || {}).reuseP) > 0 ? `<div style="margin-top:6px;font-weight:700;color:var(--danger-text);">🔶 Juntar na massa final: ${[num(p.quantidades.reuse) > 0 ? fmtN(num(p.quantidades.reuse)) + ' bolas vencidas' : '', num(p.quantidades.reuseP) > 0 ? fmtN(num(p.quantidades.reuseP)) + ' panetos vencidos' : ''].filter(Boolean).join(' e ')}</div>` : ''}
           <div style="display:flex;gap:14px;margin-top:10px;flex-wrap:wrap;align-items:center;">
             ${bigaFeita
               ? `<button class="btn" onclick="IMPASTO.abrirMassa('${p.id}')">Bater massa final</button>
@@ -6501,8 +6535,10 @@ const IMPASTO = (function(){
     if(!(await avisoHorario())) return;
     const hoje = iso(new Date()), ontem = iso(addDays(new Date(), -1));
     const soma = f => LOTES.filter(f).reduce((a, l) => a + Math.max(0, num(l.bolas)), 0);
+    const somaP = f => LOTES.filter(f).reduce((a, l) => a + Math.max(0, num(l.panetos)), 0);
     // os campos começam vazios: só se calcula (e só se avisa) depois de o colaborador dizer o que tem
-    E = { date: hoje, valid: null, expired: null, regValid: soma(l => l.data_batida >= ontem), regExp: soma(l => l.data_batida < ontem), dbHoje: soma(l => l.data_batida >= hoje), dbOntem: soma(l => l.data_batida === ontem) };
+    E = { date: hoje, valid: null, expired: null, regValid: soma(l => l.data_batida >= ontem), regExp: soma(l => l.data_batida < ontem), dbHoje: soma(l => l.data_batida >= hoje), dbOntem: soma(l => l.data_batida === ontem),
+          validP: null, expiredP: null, regValidP: somaP(l => l.data_batida >= ontem), regExpP: somaP(l => l.data_batida < ontem), dbHojeP: somaP(l => l.data_batida >= hoje), dbOntemP: somaP(l => l.data_batida === ontem) };
     renderEntradas(); renderResultado();
     mostrarOperScreen('oper-screen-impasto-plano');
   }
@@ -6519,10 +6555,18 @@ const IMPASTO = (function(){
       <div class="save-note" style="margin:4px 0 14px;">Estimativa do que sobra depois do serviço de hoje: massa batida hoje ou ontem, que ainda pode ir ao forno amanhã. (Registado na app: ${fmtN(E.regValid)}.)</div>
       <label class="field">Quantas bolas estão vencidas ou vencem antes de amanhã?
         <input type="number" min="0" step="1" inputmode="numeric" class="imp-input" placeholder="quantas?" oninput="IMPASTO.pExp(this.value)" onchange="IMPASTO.avisarNivel()"></label>
-      <div class="save-note" style="margin:4px 0 14px;">Massa batida antes de ontem: já passou do prazo e não vai ao forno. Entra na massa final, nunca na biga. (Registado na app: ${fmtN(E.regExp)}.)</div>`;
+      <div class="save-note" style="margin:4px 0 14px;">Massa batida antes de ontem: já passou do prazo e não vai ao forno. Entra na massa final, nunca na biga. (Registado na app: ${fmtN(E.regExp)}.)</div>
+      ${temPanetos() ? `<div style="border-top:1px dashed var(--line, #ccc);margin:6px 0 14px;"></div>
+      <label class="field">Quantos panetos de ${fmtN(C.pan)} g (Nutella) estão dentro do prazo?
+        <input type="number" min="0" step="1" inputmode="numeric" class="imp-input" placeholder="quantos?" oninput="IMPASTO.pValidP(this.value)" onchange="IMPASTO.avisarNivel()"></label>
+      <div class="save-note" style="margin:4px 0 14px;">Mesma regra das bolas: panetos batidos hoje ou ontem, que ainda podem ir ao forno amanhã. (Registado na app: ${fmtN(E.regValidP)}.)</div>
+      <label class="field">Quantos panetos de ${fmtN(C.pan)} g estão vencidos ou vencem antes de amanhã?
+        <input type="number" min="0" step="1" inputmode="numeric" class="imp-input" placeholder="quantos?" oninput="IMPASTO.pExpP(this.value)" onchange="IMPASTO.avisarNivel()"></label>
+      <div class="save-note" style="margin:4px 0 14px;">Entram na massa final junto com as bolas vencidas. (Registado na app: ${fmtN(E.regExpP)}.)</div>` : ''}`;
   }
   const MSG_NIVEL = 'Quantidade de massas abaixo do nível para hoje, converse com um responsável.';
-  const emFalta = () => !previsaoVazia() && E.valid != null && E.expired != null && plan(parse(E.date), lotesPlano()).short > 0;
+  const respondido = () => E.valid != null && E.expired != null && (!temPanetos() || (E.validP != null && E.expiredP != null));
+  const emFalta = () => { if(previsaoVazia() || !respondido()) return false; const B = parse(E.date); return plan(B, lotesPlano()).short > 0 || plan(B, lotesPlanoP(), procuraP).short > 0; };
   // avisa uma vez cada vez que se passa de "chega" para "falta"; ao mexer nos números só avisa quando o campo é confirmado
   function avisarNivel(){
     const falta = emFalta();
@@ -6534,75 +6578,86 @@ const IMPASTO = (function(){
   function pExp(v){ E.expired = v === '' ? null : Math.max(0, Math.floor(num(v))); renderResultado(); }
   // o serviço gasta primeiro as bolas mais antigas, por isso o que sobra é o mais novo: se o total baixa,
   // baixam primeiro as de ontem; se sobe, o extra conta como de hoje
-  const repartirValidas = () => {
-    const valid = E.valid || 0;
-    const ontem = Math.max(0, Math.min(E.dbOntem, valid - E.dbHoje));
+  function pValidP(v){ E.validP = v === '' ? null : Math.max(0, Math.floor(num(v))); renderResultado(); }
+  function pExpP(v){ E.expiredP = v === '' ? null : Math.max(0, Math.floor(num(v))); renderResultado(); }
+  const repartir = (valid, dbHoje, dbOntem) => {
+    const ontem = Math.max(0, Math.min(dbOntem, valid - dbHoje));
     return { ontem, hoje: valid - ontem };
   };
+  const repartirValidas = () => repartir(E.valid || 0, E.dbHoje, E.dbOntem);
+  const repartirValidasP = () => repartir(E.validP || 0, E.dbHojeP, E.dbOntemP);
   const lotesPlano = () => { const r = repartirValidas(); return [{ d: iso(addDays(parse(E.date), -1)), q: r.ontem }, { d: E.date, q: r.hoje }]; };
+  const lotesPlanoP = () => { const r = repartirValidasP(); return [{ d: iso(addDays(parse(E.date), -1)), q: r.ontem }, { d: E.date, q: r.hoje }]; };
+  // calcula tudo o que depende das respostas: bolas e panetos (os panetos só contam se houver nível definido)
+  function calcular(){
+    const B = parse(E.date), P = plan(B, lotesPlano());
+    const PP = temPanetos() ? plan(B, lotesPlanoP(), procuraP) : { target: 0, short: 0, need: 0 };
+    const rz = reaproveitaveis(P.target, E.expired, PP.target, E.expiredP);
+    const q = quantities(P.target, rz.b, PP.target, rz.p);
+    return { B, P, PP, rz, q, descB: Math.max(0, (E.expired || 0) - rz.b), descP: Math.max(0, (E.expiredP || 0) - rz.p) };
+  }
 
   function renderResultado(){
-    const B = parse(E.date);
     let h = '';
-    const informado = E.valid != null && E.expired != null;
     if(previsaoVazia()){
       h += '<div class="imp-alert bad">O dono ainda não definiu a previsão de vendas, por isso não dá para calcular. Avisa o dono para a preencher (Produção → Impasto).</div>';
       el('impPlanoResultado').innerHTML = h; return;
     }
-    if(!informado){
-      el('impPlanoResultado').innerHTML = '<div class="save-note" style="margin-top:6px;">Responde às duas perguntas (pode ser 0) para ver o que vamos produzir.</div>';
+    if(!respondido()){
+      el('impPlanoResultado').innerHTML = `<div class="save-note" style="margin-top:6px;">Responde às ${temPanetos() ? 'quatro' : 'duas'} perguntas (pode ser 0) para ver o que vamos produzir.</div>`;
       return;
     }
-    const P = plan(B, lotesPlano());
-    const reuse = reaproveitaveis(P.target, E.expired), descartar = Math.max(0, E.expired - reuse);
-    const q = quantities(P.target, reuse);
-    if(P.target > 0) h += `<div class="save-note" style="margin:0 0 10px;">Limite de reaproveitamento: no máximo <b>${fmtN(Math.floor(P.target * C.reuseMax / 100 + 1e-9))}</b> bolas vencidas (${fmtN(C.reuseMax)}% de ${fmtN(P.target)} bolas a produzir).</div>`;
-    if(P.target === 0 && reuse === 0){
-      h += `<div class="imp-alert ok">As bolas dentro do prazo cobrem a previsão até ${esc(sLabel(B, P.coverEnd))}. Não é preciso fazer biga hoje.</div>`;
+    const { B, P, PP, rz, q, descB, descP } = calcular();
+    const comPan = temPanetos();
+    if(P.target + PP.target > 0) h += `<div class="save-note" style="margin:0 0 10px;">Limite de reaproveitamento: até <b>${fmtN(Math.floor(rz.maxMass))} g</b> de massa vencida (${fmtN(C.reuseMax)}% da massa a produzir). Bolas e panetos vencidos somam-se pelo peso (bola ${fmtN(C.ball)} g, paneto ${fmtN(C.pan)} g).</div>`;
+    if(P.target === 0 && PP.target === 0 && rz.b === 0 && rz.p === 0){
+      h += `<div class="imp-alert ok">${comPan ? 'As bolas e os panetos' : 'As bolas'} dentro do prazo cobrem a previsão até ${esc(sLabel(B, P.coverEnd))}. Não é preciso fazer biga hoje.</div>`;
     }else{
-      const reu = Math.min(reuse, P.target), frescas = Math.max(0, P.target - reu);
-      h += `<div class="card" style="font-size:17px;line-height:1.6;margin:6px 0 12px;">Vamos produzir massa para <b>${fmtN(frescas)}</b> panetos${reu > 0 ? ` e reaproveitar <b>${fmtN(reu)}</b> panetos` : ''} = total de <b>${fmtN(P.target)}</b> panetos novos.</div>`;
+      const reuTxt = [rz.b > 0 ? `<b>${fmtN(rz.b)}</b> bolas vencidas` : '', rz.p > 0 ? `<b>${fmtN(rz.p)}</b> panetos vencidos` : ''].filter(Boolean).join(' e ');
+      h += `<div class="card" style="font-size:17px;line-height:1.6;margin:6px 0 12px;">Vamos produzir massa para <b>${fmtN(P.target)}</b> bolas de ${fmtN(C.ball)} g${comPan ? ` e <b>${fmtN(PP.target)}</b> panetos de ${fmtN(C.pan)} g (Nutella)` : ''}${reuTxt ? `, já a contar com ${reuTxt} reaproveitados` : ''}.
+        <div class="save-note" style="margin-top:4px;">Farinha da biga: <b>${fmtN(q.flour / 1000, 2)} kg</b>${comPan ? ` · massa total ≈ ${fmtN(Math.round(q.total / C.ball))} bolas de ${fmtN(C.ball)} g` : ''}.</div></div>`;
       if(q.batches > 1) h += `<div class="imp-alert ok">Vão ser ${q.batches} batidas iguais (a masseira leva no máximo ${fmtN(C.maxFlour)} kg de farinha).</div>`;
-      if(P.target > 0 && q.flour === 0) h += '<div class="imp-alert warn">As bolas vencidas já cobrem a previsão toda. Massa só de reaproveitamento não tem estrutura: revê as quantidades.</div>';
+      if(P.target + PP.target > 0 && q.flour === 0) h += '<div class="imp-alert warn">As vencidas já cobrem a previsão toda. Massa só de reaproveitamento não tem estrutura: revê as quantidades.</div>';
     }
-    if(descartar > 0) h +=`<div class="imp-alert warn">Só se reaproveita até ${fmtN(C.reuseMax)}% da massa (${fmtN(reuse)} panetos). Os outros <b>${fmtN(descartar)}</b> panetos vencidos não entram na massa: ficam para o crostini e o pão. As bolas vencidas perdem estrutura, por isso leva sempre farinha nova a segurar a massa.</div>`;
+    if(descB > 0 || descP > 0) h +=`<div class="imp-alert warn">Só se reaproveita até ${fmtN(C.reuseMax)}% da massa. ${[descB > 0 ? `<b>${fmtN(descB)}</b> bolas vencidas` : '', descP > 0 ? `<b>${fmtN(descP)}</b> panetos vencidos` : ''].filter(Boolean).join(' e ')} não entra(m) na massa: ficam para o crostini e o pão. A massa vencida perde estrutura, por isso leva sempre farinha nova a segurar a massa.</div>`;
     if(P.short > 0) h += `<div class="imp-alert bad">Faltam ${fmtN(P.short)} bola(s) antes de a massa nova ficar pronta (${esc(sLabel(B, P.newReady))}). Em SOS, a massa batida amanhã à tarde pode servir amanhã à noite (ver nota no checklist da massa).</div>`;
+    if(PP.short > 0) h += `<div class="imp-alert bad">Faltam ${fmtN(PP.short)} paneto(s) de ${fmtN(C.pan)} g antes de a massa nova ficar pronta (${esc(sLabel(B, P.newReady))}).</div>`;
     const podeComecar = q.flour > 0;
     h += `<div class="footer-bar"><button class="btn" ${podeComecar ? '' : 'disabled'} onclick="IMPASTO.comecarBiga()">✔ OK, começar a biga</button></div>`;
     el('impPlanoResultado').innerHTML = h;
   }
 
   async function comecarBiga(){
-    if(E.valid == null || E.expired == null) return;
-    const B = parse(E.date);
-    const P = plan(B, lotesPlano());
-    const reuse = reaproveitaveis(P.target, E.expired), descartadas = Math.max(0, E.expired - reuse);
-    const q = quantities(P.target, reuse);
+    if(!respondido()) return;
+    const { B, P, PP, rz, q, descB, descP } = calcular();
+    const reuse = rz.b;
     if(previsaoVazia() || q.flour <= 0){ await showAlert('Não há biga para fazer com estes números.'); return; }
     if(PRODS.some(p => p.data_biga === E.date)){ await showAlert('Já existe uma produção para esse dia. Abre-a na lista "Em curso".'); return; }
-    if(P.short > 0 && !(await showConfirm(`⚠️ ${MSG_NIVEL}\n\nJá falaste com um responsável? Continuar com a biga?`))) return;
+    if((P.short > 0 || PP.short > 0) && !(await showConfirm(`⚠️ ${MSG_NIVEL}\n\nJá falaste com um responsável? Continuar com a biga?`))) return;
     try{
       // stock: as vencidas entram na massa (ficam a 0); o que está dentro do prazo fica com o valor indicado
       const agora = { atualizado_por: usuarioAtualEmail, atualizado_em: new Date().toISOString() };
-      const ontemISO = iso(addDays(B, -1)), r = repartirValidas();
-      for(const l of LOTES.filter(l => l.data_batida < ontemISO && num(l.bolas) > 0)) await enviar('PATCH', `impasto_lotes?id=eq.${l.id}`, { bolas: 0, ...agora });
-      const acertar = async (filtro, data, total) => {
-        const ativos = LOTES.filter(l => filtro(l.data_batida) && num(l.bolas) > 0);
+      const ontemISO = iso(addDays(B, -1)), r = repartirValidas(), rP = repartirValidasP();
+      const temStock = l => num(l.bolas) > 0 || num(l.panetos) > 0;
+      for(const l of LOTES.filter(l => l.data_batida < ontemISO && temStock(l))) await enviar('PATCH', `impasto_lotes?id=eq.${l.id}`, { bolas: 0, panetos: 0, ...agora });
+      const acertar = async (filtro, data, total, totalP) => {
+        const ativos = LOTES.filter(l => filtro(l.data_batida) && temStock(l));
         if(ativos.length){
           for(let i = 0; i < ativos.length; i++){
-            const bolas = i === 0 ? total : 0;
-            if(num(ativos[i].bolas) !== bolas) await enviar('PATCH', `impasto_lotes?id=eq.${ativos[i].id}`, { bolas, ...agora });
+            const bolas = i === 0 ? total : 0, panetos = i === 0 ? totalP : 0;
+            if(num(ativos[i].bolas) !== bolas || num(ativos[i].panetos) !== panetos) await enviar('PATCH', `impasto_lotes?id=eq.${ativos[i].id}`, { bolas, panetos, ...agora });
           }
-        }else if(total > 0){
-          await enviar('POST', 'impasto_lotes', { id: novoId(), data_batida: data, bolas: total, atualizado_por: usuarioAtualEmail });
+        }else if(total > 0 || totalP > 0){
+          await enviar('POST', 'impasto_lotes', { id: novoId(), data_batida: data, bolas: total, panetos: totalP, atualizado_por: usuarioAtualEmail });
         }
       };
-      await acertar(d => d === ontemISO, ontemISO, r.ontem);
-      await acertar(d => d >= E.date, E.date, r.hoje);
+      await acertar(d => d === ontemISO, ontemISO, r.ontem, rP.ontem);
+      await acertar(d => d >= E.date, E.date, r.hoje, rP.hoje);
       const id = novoId();
       await enviar('POST', 'impasto_producoes', {
         id, data_biga: E.date, alvo: P.target, farinha_g: q.flour, bolas_reaprov: reuse, bolas_previstas: q.balls,
-        quantidades: { flour: q.flour, bWater: q.bWater, bYeast: q.bYeast, mWater: q.mWater, mYeast: q.mYeast, mYeastNormal: q.mYeastNormal, yeastBaixo: q.yeastBaixo, reusePct: q.reusePct, salt: q.salt, reuse, reuseMass: q.reuseMass, balls: q.balls, batches: q.batches, ball: C.ball, need: P.need, valid: E.valid, vencidas: E.expired, restantes: descartadas },
+        panetos_previstos: q.panetos, panetos_reaprov: rz.p,
+        quantidades: { flour: q.flour, bWater: q.bWater, bYeast: q.bYeast, mWater: q.mWater, mYeast: q.mYeast, mYeastNormal: q.mYeastNormal, yeastBaixo: q.yeastBaixo, reusePct: q.reusePct, salt: q.salt, reuse, reuseP: rz.p, reuseMass: q.reuseMass, balls: q.balls, panetos: q.panetos, pan: C.pan, batches: q.batches, ball: C.ball, need: P.need, needP: PP.need, valid: E.valid, validP: E.validP, vencidas: E.expired, vencidasP: E.expiredP, restantes: descB, restantesP: descP },
         checklist: {}, criado_por: usuarioAtualEmail
       });
       await carregarBase();
@@ -6623,12 +6678,14 @@ const IMPASTO = (function(){
   ]; }
   const itensMise = q => {
     const it = [['m-yeast', 'Levedura fresca (sempre com a balança de precisão)', gy(q.mYeast)], ['m-water', 'Água gelada', g(q.mWater)], ['m-salt', 'Sal', g(q.salt)]];
-    if(q.reuse > 0) it.push(['m-reuse', 'Panetos vencidos separados (passaram dos dois dias)', fmtN(q.reuse) + ' panetos']);
+    if(q.reuse > 0) it.push(['m-reuse', 'Bolas vencidas separadas (passaram dos dois dias)', fmtN(q.reuse) + ' bolas']);
+    if(q.reuseP > 0) it.push(['m-reuseP', `Panetos de ${q.pan || 150} g vencidos separados (passaram dos dois dias)`, fmtN(q.reuseP) + ' panetos']);
     return it;
   };
   const itensBigaMassa = () => [['m-biga', 'Colocar toda a biga na amassadeira', '']];
   const itensFinal = q => { const b = q.ball || C.ball; return [
     ['m-div', `Dividir em bolas de ~${b} g (${b - 5} a ${b + 5} g)`, '≈ ' + fmtN(q.balls) + ' bolas'],
+    ...(q.panetos > 0 ? [['m-divp', `Dividir ${fmtN(q.panetos)} panetos de ~${q.pan || 150} g (${(q.pan || 150) - 5} a ${(q.pan || 150) + 5} g) para a pizza de Nutella, em caixa à parte`, fmtN(q.panetos) + ' panetos']] : []),
     ['m-box', 'Identificar cada caixa com a data de hoje e a validade (dois dias)', ''],
     ['m-cold', 'Colocar no frigorífico', '']
   ]; };
@@ -6636,7 +6693,7 @@ const IMPASTO = (function(){
   const passosBater = q => [
     ['m-p1', 'Pegar a levedura pesada, colocá-la na jarra, tarar a balança e juntar a água, diluindo toda a levedura (dependendo da quantidade de água, vai-se completando com a balança).'],
     ['m-p2', 'Ligar a batedeira na <b>velocidade baixa</b>, com o timer de <b>12 min</b>. No início, colocar uma quantidade abundante de água (cerca de meia jarra) e deixar bater uns 2 min, até misturar e formar uma massa única.'],
-    ...(q.reuse > 0 ? [['m-p3', `<b>Inserir os panetos com menos estrutura (${fmtN(q.reuse)}): os que passaram dos dois dias e foram identificados ao fazer a biga.</b>`]] : []),
+    ...(q.reuse > 0 || q.reuseP > 0 ? [['m-p3', `<b>Inserir a massa vencida com menos estrutura (${[q.reuse > 0 ? fmtN(q.reuse) + ' bolas' : '', q.reuseP > 0 ? fmtN(q.reuseP) + ' panetos de ' + (q.pan || 150) + ' g' : ''].filter(Boolean).join(' e ')}): a que passou dos dois dias e foi identificada ao fazer a biga.</b>`]] : []),
     ['m-p4', 'A cada 1 min, aproximadamente, colocar um fio de água durante uma volta da batedeira e esperar que a massa forme novamente a "abóbora". Repetir o processo até completar os 12 min.'],
     ['m-p5', 'Ligar novamente a amassadeira, agora na <b>velocidade rápida</b>, e continuar a colocar o restante da água em fio, repetindo o mesmo processo. <b>Quando estiver quase no final da água, colocar o sal</b>, para que se misture bem à massa. <b>ATENÇÃO: a partir dos 6 min na velocidade rápida, monitorar a temperatura da massa com o termómetro digital (pistola).</b> A temperatura ideal da massa é entre <b>19 e 21 °C</b>.']
   ];
@@ -6672,7 +6729,8 @@ const IMPASTO = (function(){
     el('impBigaTitulo').textContent = 'Biga de ' + dLabel(parse(p.data_biga));
     const bigaFeita = !!p.biga_feita_em, ch = p.checklist || {};
     const itens = itensBiga(q), tudoSeparado = itens.every(([id]) => ch[id] && ch[id].feito), miseOk = ch['b-ok'] && ch['b-ok'].feito;
-    const lote = q.batches > 1 ? `<div class="imp-alert ok">Vão ser <b>${q.batches} batidas iguais</b>, de ${g(Math.round(q.flour / q.batches))} de farinha cada. Os pesos abaixo são o total.</div>` : '';
+    const resumoRende = q.panetos > 0 ? `<div class="imp-alert ok">Esta biga serve para <b>${fmtN(q.balls)} bolas</b> de ${fmtN(q.ball || C.ball)} g e <b>${fmtN(q.panetos)} panetos</b> de ${fmtN(q.pan || C.pan)} g (pizza de Nutella).</div>` : '';
+    const lote = resumoRende + (q.batches > 1 ?`<div class="imp-alert ok">Vão ser <b>${q.batches} batidas iguais</b>, de ${g(Math.round(q.flour / q.batches))} de farinha cada. Os pesos abaixo são o total.</div>` : '');
     let h;
     if(bigaFeita){
       const t = new Date(p.biga_feita_em);
@@ -6681,7 +6739,7 @@ const IMPASTO = (function(){
           <div style="margin-top:6px;"><button class="link-btn" onclick="IMPASTO.marcar('biga','b-cold',false)">Foi engano: desfazer</button></div></div>
         <div class="imp-alert bad" style="text-align:center;font-weight:800;font-size:18px;line-height:1.35;letter-spacing:.3px;">⏰ COLOQUE UM AVISO NO SEU ALARME/CALENDÁRIO<div style="font-size:13px;font-weight:600;letter-spacing:0;margin-top:4px;">Bater a massa e bolear entre ${esc(janelaBolear(t).txt)}</div>${melhorParaBater(t) ? `<div style="font-size:14px;font-weight:700;letter-spacing:0;margin-top:6px;">Melhor hora (equipa em trabalho, fora da ponta): entre as ${esc(melhorParaBater(t))}</div>` : ""}</div>
         <div class="imp-alert warn" style="border-style:dashed;"><b>🏷️ Escrever na caixa da biga</b><br>Data: <b>${esc(dLabel(t))}</b> · Hora: <b>${esc(hora(t))}</b> · Farinha da biga: <b>${g(q.flour)}</b><br>Nome de quem produziu: <b>escrever o seu nome</b></div>
-        ${q.reuse > 0 ? `<div class="imp-alert warn" style="border-width:2px;font-size:16px;"><b>🔶 Separa ${fmtN(q.reuse)} panetos vencidos</b> para a massa final de amanhã: identifica-os (VENCIDOS + data) e guarda-os no frio, à parte. Quem bater a massa vai juntá-los.${q.restantes > 0 ? `<div style="font-size:13px;margin-top:4px;">Os outros ${fmtN(q.restantes)} vencidos ficam para o crostini e o pão.</div>` : ''}</div>` : ''}
+        ${q.reuse > 0 || q.reuseP > 0 ? `<div class="imp-alert warn" style="border-width:2px;font-size:16px;"><b>🔶 Separa ${[q.reuse > 0 ? fmtN(q.reuse) + ' bolas vencidas' : '', q.reuseP > 0 ? fmtN(q.reuseP) + ' panetos de ' + fmtN(q.pan || 150) + ' g vencidos' : ''].filter(Boolean).join(' e ')}</b> para a massa final de amanhã: identifica-os (VENCIDOS + data) e guarda-os no frio, à parte. Quem bater a massa vai juntá-los.${q.restantes > 0 || q.restantesP > 0 ? `<div style="font-size:13px;margin-top:4px;">${[q.restantes > 0 ? fmtN(q.restantes) + ' bolas' : '', q.restantesP > 0 ? fmtN(q.restantesP) + ' panetos' : ''].filter(Boolean).join(' e ')} vencidos ficam para o crostini e o pão.</div>` : ''}</div>` : ''}
         <div class="footer-bar"><button class="btn" onclick="IMPASTO.abrirMassa('${p.id}')">Ir para a massa final</button></div>`;
     }else if(!miseOk){
       h = `<h4 style="margin:0 0 4px;">Mise en place</h4>
@@ -6722,15 +6780,16 @@ const IMPASTO = (function(){
     const miseFeita = itensMise(q).every(([id]) => feito(id)), bigaFeita = feito('m-biga'), instrucoes = feito('m-ok');
     const jan = janelaBolear(new Date(p.biga_feita_em || p.criado_em));
     const dataBatida = p.massa_batida_em ? new Date(p.massa_batida_em) : new Date();
-    const caixaVencidos = q.reuse > 0
-      ? `<div class="imp-alert warn" style="border-width:2px;font-size:17px;line-height:1.5;"><b>🔶 Hoje levas ${fmtN(q.reuse)} panetos vencidos</b>${q.reusePct != null ? ` (${fmtN(q.reusePct, 0)}% da massa)` : ''}.<div style="font-size:14px;margin-top:4px;">Estão separados e identificados no frio (os de há dois dias ou mais). Corta-os e junta-os na parte final da batida. Confirma o número antes de começar.</div></div>`
-      : `<div class="imp-alert ok">Esta massa não leva panetos vencidos.</div>`;
-    const topo = `${caixaVencidos}<div class="imp-alert ok">Biga no frio às ${esc(hora(p.biga_feita_em || p.criado_em))}. Bater a massa e bolear entre <b>${esc(jan.txt)}</b>.${melhorParaBater(p.biga_feita_em || p.criado_em) ? ` <b>Melhor hora (fora da ponta): entre as ${esc(melhorParaBater(p.biga_feita_em || p.criado_em))}.</b>` : ""}</div>
+    const caixaVencidos = q.reuse > 0 || q.reuseP > 0
+      ? `<div class="imp-alert warn" style="border-width:2px;font-size:17px;line-height:1.5;"><b>🔶 Hoje levas ${[q.reuse > 0 ? fmtN(q.reuse) + ' bolas vencidas' : '', q.reuseP > 0 ? fmtN(q.reuseP) + ' panetos de ' + fmtN(q.pan || 150) + ' g vencidos' : ''].filter(Boolean).join(' e ')}</b>${q.reusePct != null ? ` (${fmtN(q.reusePct, 0)}% da massa)` : ''}.<div style="font-size:14px;margin-top:4px;">Estão separados e identificados no frio (os de há dois dias ou mais). Corta-os e junta-os na parte final da batida. Confirma o número antes de começar.</div></div>`
+      : `<div class="imp-alert ok">Esta massa não leva massa vencida.</div>`;
+    const caixaPanetos = q.panetos > 0 ? `<div class="imp-alert ok" style="font-size:16px;"><b>Esta batida rende ${fmtN(q.balls)} bolas de ${fmtN(q.ball || C.ball)} g e ${fmtN(q.panetos)} panetos de ${fmtN(q.pan || 150)} g</b> (pizza de Nutella). Os panetos contam-se à parte, no fim.</div>` : '';
+    const topo = `${caixaVencidos}${caixaPanetos}<div class="imp-alert ok">Biga no frio às ${esc(hora(p.biga_feita_em || p.criado_em))}. Bater a massa e bolear entre <b>${esc(jan.txt)}</b>.${melhorParaBater(p.biga_feita_em || p.criado_em) ? ` <b>Melhor hora (fora da ponta): entre as ${esc(melhorParaBater(p.biga_feita_em || p.criado_em))}.</b>` : ""}</div>
       <div class="imp-alert ${ok ? 'ok' : 'warn'}">Repouso da biga: <b>${fmtN(rep, 1)} h</b> ${ok ? '(dentro do ideal, 17 a 22 h).' : rep < 17 ? '(ainda cedo: o ideal é 17 a 22 h).' : '(passou das 22 h: confirma com o dono antes de continuar).'}</div>
       ${q.batches > 1 ? `<div class="imp-alert ok">Dividir em ${q.batches} batidas iguais: cada uma leva ${g(Math.round(q.flour / q.batches))} de farinha da biga.</div>` : ''}`;
     let h;
     if(p.bolas_rendidas != null){
-      h = `<div class="imp-alert ok">Massa fechada: ${fmtN(p.bolas_rendidas)} bolas renderam.</div>`;
+      h = `<div class="imp-alert ok">Massa fechada: ${fmtN(p.bolas_rendidas)} bolas${p.panetos_rendidos != null ? ` e ${fmtN(p.panetos_rendidos)} panetos` : ''} renderam.</div>`;
     }else if(!instrucoes){
       h = `${topo}<h4 style="margin:6px 0 4px;">Mise en place</h4>
         <div class="save-note" style="margin-bottom:8px;">Separa e pesa tudo antes de começar. Usa sempre a balança de precisão. A biga fica no frio até ao último momento.</div>
@@ -6754,9 +6813,13 @@ const IMPASTO = (function(){
         <div class="save-note" style="margin:10px 0 0;line-height:1.6;">🆘 <b>SOS:</b> se precisares desta massa já esta noite, tira do frio <b>3 h antes</b> de usar só a caixa que vais usar. Guarda as outras e vai gerindo conforme a massa se desenvolve.</div>
         <h4 style="margin:16px 0 6px;">Quantas bolas renderam de facto?</h4>
         <input type="number" min="0" step="1" inputmode="numeric" id="impRendidas" class="imp-input" placeholder="ex.: ${esc(q.balls || '')}">
-        <h4 style="margin:16px 0 6px;">Ainda sobram panetos vencidos? Quantos?</h4>
+        ${q.panetos > 0 ? `<h4 style="margin:16px 0 6px;">Quantos panetos de ${fmtN(q.pan || 150)} g renderam de facto?</h4>
+        <input type="number" min="0" step="1" inputmode="numeric" id="impRendidasP" class="imp-input" placeholder="ex.: ${esc(q.panetos)}">` : ''}
+        <h4 style="margin:16px 0 6px;">Ainda sobram bolas vencidas? Quantas?</h4>
         <div class="save-note" style="margin-bottom:6px;">Os vencidos que não entraram na massa servem para o crostini e o pão. Se não sobrar nenhum, escreve 0.</div>
-        <input type="number" min="0" step="1" inputmode="numeric" id="impVencSobram" class="imp-input" placeholder="quantos?">
+        <input type="number" min="0" step="1" inputmode="numeric" id="impVencSobram" class="imp-input" placeholder="quantas?">
+        ${temPanetos() || q.reuseP > 0 ? `<h4 style="margin:16px 0 6px;">Ainda sobram panetos de ${fmtN(q.pan || 150)} g vencidos? Quantos?</h4>
+        <input type="number" min="0" step="1" inputmode="numeric" id="impVencSobramP" class="imp-input" placeholder="quantos?">` : ''}
         <div class="footer-bar"><button class="btn" onclick="IMPASTO.fecharMassa()">${tudo ? 'Fechar massa final' : 'Fechar (há passos por marcar)'}</button></div>`;
     }
     el('impMassaConteudo').innerHTML = h;
@@ -6787,24 +6850,30 @@ const IMPASTO = (function(){
     if(v === ''){ await showAlert('Indica quantas bolas renderam.'); return; }
     const rendidas = Math.max(0, Math.floor(num(v)));
     const vs = el('impVencSobram').value;
-    if(vs === ''){ await showAlert('Indica quantos panetos vencidos ainda sobram (pode ser 0).'); return; }
+    if(vs === ''){ await showAlert('Indica quantas bolas vencidas ainda sobram (pode ser 0).'); return; }
     const vencidosSobram = Math.max(0, Math.floor(num(vs)));
-    const itens = itensMassa({ ...(p.quantidades || {}) }), ch = p.checklist || {};
+    // panetos de 150 g: contam-se à parte, como as bolas
+    const qp = p.quantidades || {}, elRP = el('impRendidasP'), elVP = el('impVencSobramP');
+    if(elRP && elRP.value === ''){ await showAlert('Indica quantos panetos renderam (pode ser 0).'); return; }
+    if(elVP && elVP.value === ''){ await showAlert('Indica quantos panetos vencidos ainda sobram (pode ser 0).'); return; }
+    const panRendidos = elRP ? Math.max(0, Math.floor(num(elRP.value))) : 0;
+    const panSobram = elVP ? Math.max(0, Math.floor(num(elVP.value))) : null;
+    const itens = itensMassa({ ...qp }), ch = p.checklist || {};
     if(!itens.every(([i]) => ch[i] && ch[i].feito) && !(await showConfirm('Ainda há passos por marcar. Fechar a massa mesmo assim?'))) return;
     try{
       // relê o checklist para não apagar passos marcados por outra pessoa, e regista quem fechou a massa
       const fresco = (await ler(`impasto_producoes?select=checklist&id=eq.${id}`))[0] || { checklist: {} };
       const agoraISO = new Date().toISOString();
       const chFim = { ...(fresco.checklist || {}), 'm-fim': { feito: true, por: usuarioAtualEmail, em: agoraISO } };
-      await enviar('PATCH', `impasto_producoes?id=eq.${id}`, { bolas_rendidas: rendidas, bolas_sobra: vencidosSobram, massa_batida_em: agoraISO, checklist: chFim });
-      await enviar('POST', 'impasto_lotes', { id: novoId(), data_batida: iso(new Date()), bolas: rendidas, producao_id: id, atualizado_por: usuarioAtualEmail });
+      await enviar('PATCH', `impasto_producoes?id=eq.${id}`, { bolas_rendidas: rendidas, bolas_sobra: vencidosSobram, panetos_rendidos: elRP ? panRendidos : null, panetos_sobra: panSobram, massa_batida_em: agoraISO, checklist: chFim });
+      await enviar('POST', 'impasto_lotes', { id: novoId(), data_batida: iso(new Date()), bolas: rendidas, panetos: panRendidos, producao_id: id, atualizado_por: usuarioAtualEmail });
       await carregarBase();
-      await showAlert(`Massa fechada: ${fmtN(rendidas)} bolas. O lote de hoje ficou registado no stock.`);
+      await showAlert(`Massa fechada: ${fmtN(rendidas)} bolas${elRP ? ` e ${fmtN(panRendidos)} panetos de ${fmtN(num(qp.pan, C.pan))} g` : ''}. O lote de hoje ficou registado no stock.`);
       await entrar();
     }catch(e){ await avisarErroGravar(); }
   }
 
-  return { entrar, voltarHome, abrirAdmin, aba, semana, servicoHora, copiarRelatorio, regra, previsao, pctAlmoco, editarProd, apagarProd, zerarProducao, zerarStock, editarLote, apagarLote, novoLote, novoPlano, pData, pValid, pExp, avisarNivel, comecarBiga, abrirBiga, abrirMassa, alternarMise, bigaNoFrio, marcar, fecharMassa, sobras };
+  return { entrar, voltarHome, abrirAdmin, aba, semana, servicoHora, copiarRelatorio, regra, previsao, previsaoP, pctAlmoco, editarProd, apagarProd, zerarProducao, zerarStock, editarLote, apagarLote, novoLote, novoPlano, pData, pValid, pExp, pValidP, pExpP, avisarNivel, comecarBiga, abrirBiga, abrirMassa, alternarMise, bigaNoFrio, marcar, fecharMassa, sobras };
 })();
 
 // ---------- CONTROLE DE IVA E PONTO DE EQUILÍBRIO ----------
