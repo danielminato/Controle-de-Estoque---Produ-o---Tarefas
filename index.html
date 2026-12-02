@@ -1289,6 +1289,16 @@
         <input type="text" id="receitaConservacao" placeholder="ex.: frigorífico 0–4 °C, tapado">
       </label>
     </div>
+    <div class="field">Foto do prato <span class="save-note">(aparece no guia de receitas da equipa)</span>
+      <div style="display:flex;gap:12px;align-items:center;margin-top:6px;">
+        <img id="receitaFotoPrev" alt="" style="width:96px;height:96px;object-fit:cover;border-radius:10px;border:1px solid var(--line);display:none;">
+        <div>
+          <input type="file" id="receitaFotoInput" accept="image/*" onchange="escolherFotoReceita(this)">
+          <button class="icon-btn" type="button" id="receitaFotoRemover" onclick="removerFotoReceita()" style="display:none;">remover foto</button>
+          <div class="save-note" id="receitaFotoEstado"></div>
+        </div>
+      </div>
+    </div>
 
     <div class="modal-actions">
       <button class="btn secondary" onclick="closeModal('modalReceita')">Cancelar</button>
@@ -1413,6 +1423,16 @@
     <button class="grupo-btn" onclick="mostrarOperScreen('oper-screen-grupos'); renderGruposOperacional();">📦 Contar estoque</button>
     <button class="grupo-btn" onclick="mostrarOperScreen('oper-screen-checklist-tipo')">✅ Fazer checklist</button>
     <button class="grupo-btn" onclick="mostrarOperScreen('oper-screen-producao-tipo')">🍕 Produção</button>
+    <button class="grupo-btn" onclick="abrirGuiaReceitas()">📖 Receitas</button>
+  </div>
+
+  <!-- GUIA DE RECEITAS (sem preços nem custos) -->
+  <div class="oper-screen" id="oper-screen-receitas">
+    <button class="link-btn" onclick="mostrarOperScreen('oper-screen-home')" style="margin-bottom:12px;">← voltar</button>
+    <h3 style="margin-bottom:12px;">📖 Guia de receitas</h3>
+    <input type="search" id="guiaBusca" placeholder="Procurar prato ou preparação..." oninput="renderGuiaReceitas()" style="width:100%;margin-bottom:10px;">
+    <div id="guiaGrupos" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px;"></div>
+    <div id="guiaLista"></div>
   </div>
 
   <!-- PRODUÇÃO: escolher categoria -->
@@ -8716,6 +8736,8 @@ function openReceitaModal(id){
   document.getElementById('receitaModoFazer').value = x.modoFazer || '';
   document.getElementById('receitaValidade').value = x.validade || '';
   document.getElementById('receitaConservacao').value = x.conservacao || '';
+  receitaFotoUrl = x.foto || '';
+  mostrarFotoReceita();
 
   receitaItensAtuais = r
     ? receitaItens.filter(ri => ri.receitaId === id).sort((a,b) => (a.ordem||0)-(b.ordem||0)).map(ri => ({
@@ -9169,6 +9191,49 @@ function usarPrecoReceita(campo, v){
   atualizarPreviewCustoReceita();
 }
 
+// ---------- Foto do prato (vai para o bucket público 'pratos'; o guia da equipa mostra-a) ----------
+let receitaFotoUrl = '';
+function mostrarFotoReceita(){
+  const img = document.getElementById('receitaFotoPrev');
+  img.src = receitaFotoUrl || '';
+  img.style.display = receitaFotoUrl ? '' : 'none';
+  document.getElementById('receitaFotoRemover').style.display = receitaFotoUrl ? '' : 'none';
+  document.getElementById('receitaFotoEstado').textContent = '';
+}
+function removerFotoReceita(){ receitaFotoUrl = ''; mostrarFotoReceita(); }
+// reduz a foto do telemóvel (vários MB) para ~900 px, em JPEG: carrega depressa e cabe no limite do bucket
+async function reduzirImagem(file, lado, qualidade){
+  const bmp = await createImageBitmap(file);
+  const f = Math.min(1, lado / Math.max(bmp.width, bmp.height));
+  const c = document.createElement('canvas');
+  c.width = Math.round(bmp.width * f); c.height = Math.round(bmp.height * f);
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+  return await new Promise((ok, falha) => c.toBlob(b => b ? ok(b) : falha(new Error('sem imagem')), 'image/jpeg', qualidade));
+}
+async function escolherFotoReceita(inp){
+  const file = inp.files && inp.files[0];
+  if(!file) return;
+  const estado = document.getElementById('receitaFotoEstado');
+  estado.textContent = 'A carregar a foto...';
+  try{
+    const blob = await reduzirImagem(file, 900, 0.82);
+    const caminho = (document.getElementById('receitaId').value || 'nova') + '-' + Date.now() + '.jpg';
+    const res = await fetch(`${SUPABASE_URL}/storage/v1/object/pratos/${caminho}`, {
+      method: 'POST',
+      headers: { apikey: SUPABASE_KEY, Authorization: `Bearer ${sbAccessToken || SUPABASE_KEY}`, 'Content-Type': 'image/jpeg' },
+      body: blob
+    });
+    if(!res.ok) throw new Error('upload ' + res.status);
+    receitaFotoUrl = `${SUPABASE_URL}/storage/v1/object/public/pratos/${caminho}`;
+    mostrarFotoReceita();
+    estado.textContent = 'Foto carregada. Carrega em Guardar para a ficha ficar com ela.';
+  }catch(e){
+    estado.textContent = '';
+    await showAlert('Não consegui carregar a foto. Tenta outra (JPG, PNG ou WebP).');
+  }
+  inp.value = '';
+}
+
 async function saveReceita(){
   const id = document.getElementById('receitaId').value;
   const produtoId = document.getElementById('receitaProdutoId').value;
@@ -9198,6 +9263,7 @@ async function saveReceita(){
     modoFazer: document.getElementById('receitaModoFazer').value.trim(),
     validade: document.getElementById('receitaValidade').value.trim(),
     conservacao: document.getElementById('receitaConservacao').value.trim(),
+    foto: receitaFotoUrl,
     rend: receitaItensAtuais.map(ri => ri.rendPct > 0 ? ri.rendPct : 100),
     pct: receitaItensAtuais.map(ri => ri.pct > 0 ? ri.pct : 0),
     camada: receitaItensAtuais.map(ri => ri.camada ?? camadaPadraoDoItem(ri)),
@@ -10774,6 +10840,84 @@ function toggleObsInput(produtoId){
   const el = document.getElementById('obs-wrap-' + produtoId);
   if(!el) return;
   el.style.display = el.style.display === 'none' ? 'block' : 'none';
+}
+
+// ---------- GUIA DE RECEITAS (equipa) ----------
+// Os dados vêm da função guia_receitas() da base de dados, que só devolve o que se precisa para
+// preparar (doses, ingredientes e quantidades, modo de fazer, validade, conservação, foto).
+// Preços, custos e margens não saem da base de dados para este ecrã.
+let guiaDados = null, guiaGrupoSel = '', guiaAbertoId = '';
+const guiaEsc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const guiaSemAcentos = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+const guiaNum = v => Number(v).toLocaleString('pt-PT', { maximumFractionDigits: 1 });
+
+async function abrirGuiaReceitas(){
+  mostrarOperScreen('oper-screen-receitas');
+  document.getElementById('guiaBusca').value = '';
+  guiaGrupoSel = ''; guiaAbertoId = '';
+  document.getElementById('guiaLista').innerHTML = '<div class="empty">A carregar...</div>';
+  document.getElementById('guiaGrupos').innerHTML = '';
+  try{
+    const res = await fetch(`${SUPABASE_URL}/rest/v1/rpc/guia_receitas`, { method: 'POST', headers: sbHeadersFn(), body: '{}' });
+    if(!res.ok) throw new Error('guia ' + res.status);
+    guiaDados = await res.json();
+  }catch(e){
+    guiaDados = null;
+    document.getElementById('guiaLista').innerHTML = '<div class="empty">Não consegui carregar as receitas. Verifica a ligação e tenta de novo.</div>';
+    return;
+  }
+  renderGuiaReceitas();
+}
+function guiaEscolherGrupo(g){ guiaGrupoSel = g; renderGuiaReceitas(); }
+function guiaAbrirFicha(id){ guiaAbertoId = guiaAbertoId === id ? '' : id; renderGuiaReceitas(); }
+
+function renderGuiaReceitas(){
+  if(!guiaDados) return;
+  const grupoDe = r => r.grupo || 'Outros';
+  const grupos = Array.from(new Set(guiaDados.map(grupoDe))).sort((a, b) => a.localeCompare(b));
+  const chip = (g, rotulo) => `<button class="${guiaGrupoSel === g ? 'btn' : 'btn secondary'}" style="padding:6px 12px;font-size:13px;" onclick="guiaEscolherGrupo(${JSON.stringify(g).replace(/"/g, '&quot;')})">${guiaEsc(rotulo)}</button>`;
+  document.getElementById('guiaGrupos').innerHTML = chip('', 'Todas') + grupos.map(g => chip(g, g + ' (' + guiaDados.filter(r => grupoDe(r) === g).length + ')')).join('');
+
+  const q = guiaSemAcentos(document.getElementById('guiaBusca').value.trim());
+  const lista = guiaDados.filter(r => (!guiaGrupoSel || grupoDe(r) === guiaGrupoSel) && (!q || guiaSemAcentos(r.nome).includes(q)));
+  if(!lista.length){ document.getElementById('guiaLista').innerHTML = '<div class="empty">Nenhuma receita encontrada.</div>'; return; }
+
+  const NOME_CAMADA = ['🔻 Base', '▪️ Recheio', '🔺 Finalização', '🗑️ Descartáveis'];
+  const detalhe = r => {
+    const ings = r.ingredientes || [];
+    const camadas = Array.from(new Set(ings.map(i => i.camada))).sort((a, b) => a - b);
+    const tabela = camadas.map(c => `
+      ${camadas.length > 1 ? `<div style="font-size:12px;font-weight:600;color:var(--ink-soft);margin:10px 0 4px;">${NOME_CAMADA[c] || ''}</div>` : ''}
+      <table><tbody>${ings.filter(i => i.camada === c).map(i => `<tr><td>${guiaEsc(i.nome)}</td><td style="text-align:right;white-space:nowrap;font-weight:600;">${guiaNum(i.quantidade)} ${guiaEsc(i.unidade)}</td></tr>`).join('')}</tbody></table>`).join('');
+    const porcoes = Number(r.porcoes) || 1;
+    return `<div style="padding:4px 2px 2px;">
+      ${r.foto ? `<img src="${guiaEsc(r.foto)}" alt="${guiaEsc(r.nome)}" loading="lazy" style="width:100%;max-height:300px;object-fit:cover;border-radius:10px;margin:8px 0;">` : ''}
+      <div class="save-note" style="margin:6px 0;"><strong>Quantidades para ${guiaNum(porcoes)} ${porcoes === 1 ? 'porção' : 'porções'}</strong>${Number(r.rendimento_g) > 0 ? ' · rende cerca de ' + guiaNum(r.rendimento_g) + ' g' : ''}</div>
+      ${r.incompleta ? '<div class="warn-box" style="margin:8px 0;padding:10px;">Esta receita ainda está por completar: faltam ingredientes ou quantidades. Confirma com a chefia.</div>' : ''}
+      ${tabela}
+      ${r.modo_fazer ? `<div style="margin-top:12px;white-space:pre-wrap;font-size:14px;line-height:1.5;"><strong>Como fazer</strong>\n${guiaEsc(r.modo_fazer)}</div>` : ''}
+      ${r.validade ? `<div style="margin-top:10px;font-size:14px;"><strong>Validade:</strong> ${guiaEsc(r.validade)}</div>` : ''}
+      ${r.conservacao ? `<div style="margin-top:4px;font-size:14px;"><strong>Conservação:</strong> ${guiaEsc(r.conservacao)}</div>` : ''}
+    </div>`;
+  };
+
+  let anterior = null;
+  document.getElementById('guiaLista').innerHTML = lista.map(r => {
+    const g = grupoDe(r);
+    const cab = (g !== anterior && !guiaGrupoSel) ? `<h4 style="margin:16px 0 8px;font-family:'Playfair Display',serif;">${guiaEsc(g)}</h4>` : '';
+    anterior = g;
+    const aberta = guiaAbertoId === r.id;
+    return cab + `<div class="card" style="margin-bottom:8px;padding:12px 14px;">
+      <div style="display:flex;gap:12px;align-items:center;cursor:pointer;" onclick="guiaAbrirFicha('${guiaEsc(r.id)}')">
+        ${r.foto ? `<img src="${guiaEsc(r.foto)}" alt="" loading="lazy" style="width:52px;height:52px;object-fit:cover;border-radius:8px;flex:none;">` : ''}
+        <div style="flex:1;min-width:0;"><div style="font-weight:600;">${guiaEsc(r.nome)}</div>
+          ${r.validade ? `<div class="save-note">Validade: ${guiaEsc(r.validade)}</div>` : ''}</div>
+        ${r.incompleta ? '<span class="badge warn">por completar</span>' : ''}
+        <span style="color:var(--ink-soft);">${aberta ? '▲' : '▼'}</span>
+      </div>
+      ${aberta ? detalhe(r) : ''}
+    </div>`;
+  }).join('');
 }
 
 function mostrarOperScreen(id){
