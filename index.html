@@ -1189,6 +1189,10 @@
       <label class="field">Produto resultante
         <select id="receitaProdutoId" onchange="onReceitaProdutoIdChange()"></select>
       </label>
+      <label class="field">Nome do prato
+        <input type="text" id="receitaNome" placeholder="escolhe o produto acima" oninput="atualizarPreviewCustoReceita()">
+      </label>
+      <div class="save-note" style="margin-top:-8px;margin-bottom:10px;">Muda aqui o nome e, ao guardar, muda também no produto (estoque, menus e contagens).</div>
       <label class="field">Grupo (para organizar e filtrar a lista)
         <input type="text" id="receitaGrupo" list="receitaGrupoOpcoes" placeholder="ex.: Pizzas, Massas, Molhos, Bebidas...">
         <datalist id="receitaGrupoOpcoes"></datalist>
@@ -1277,6 +1281,14 @@
     <label class="field" style="margin-top:14px;">Modo de fazer
       <textarea id="receitaModoFazer" rows="4" style="width:100%;" placeholder="passo a passo (opcional)"></textarea>
     </label>
+    <div class="field-row">
+      <label class="field">Validade
+        <input type="text" id="receitaValidade" placeholder="ex.: 3 dias depois de aberto">
+      </label>
+      <label class="field">Conservação
+        <input type="text" id="receitaConservacao" placeholder="ex.: frigorífico 0–4 °C, tapado">
+      </label>
+    </div>
 
     <div class="modal-actions">
       <button class="btn secondary" onclick="closeModal('modalReceita')">Cancelar</button>
@@ -8606,6 +8618,8 @@ function renderReceitas(){
             }).join('');
           })()}</tbody></table>
           ${r.extra && r.extra.modoFazer ? `<div class="save-note" style="margin-top:10px;white-space:pre-wrap;"><strong>Modo de fazer:</strong> ${r.extra.modoFazer.replace(/</g,'&lt;')}</div>` : ''}
+          ${r.extra && r.extra.validade ? `<div class="save-note" style="margin-top:6px;"><strong>Validade:</strong> ${r.extra.validade.replace(/</g,'&lt;')}</div>` : ''}
+          ${r.extra && r.extra.conservacao ? `<div class="save-note" style="margin-top:6px;"><strong>Conservação:</strong> ${r.extra.conservacao.replace(/</g,'&lt;')}</div>` : ''}
         </div>`;
 
     return `
@@ -8700,6 +8714,8 @@ function openReceitaModal(id){
   document.getElementById('receitaDelTaxaPct').value = def(x.deliveryTaxaPct, 30);
   document.getElementById('receitaCmvAlertaPct').value = def(x.cmvAlertaPct, 35);
   document.getElementById('receitaModoFazer').value = x.modoFazer || '';
+  document.getElementById('receitaValidade').value = x.validade || '';
+  document.getElementById('receitaConservacao').value = x.conservacao || '';
 
   receitaItensAtuais = r
     ? receitaItens.filter(ri => ri.receitaId === id).sort((a,b) => (a.ordem||0)-(b.ordem||0)).map(ri => ({
@@ -8728,6 +8744,9 @@ function openReceitaModal(id){
 }
 
 function onReceitaProdutoChange(){
+  // o nome do prato é o nome do produto: ao escolher outro produto, o campo acompanha
+  const prod = produtos.find(p => p.id === document.getElementById('receitaProdutoId').value);
+  document.getElementById('receitaNome').value = prod ? prod.nome : '';
   atualizarPreviewCustoReceita();
 }
 function alternarAvancadoReceita(){
@@ -9027,7 +9046,7 @@ function atualizarPreviewCustoReceita(){
   const prod = produtos.find(p => p.id === el('receitaProdutoId').value);
   const ehPratoFinal = !!prod && prod.tipo === 'prato_final';
   const grupo = el('receitaGrupo').value.trim();
-  texto('ftNome', prod ? prod.nome : 'Nova ficha técnica');
+  texto('ftNome', el('receitaNome').value.trim() || (prod ? prod.nome : 'Nova ficha técnica'));
   texto('ftSub', ['Ficha técnica', grupo, porcoes + (porcoes === 1 ? ' porção' : ' porções'), rendimentoG > 0 ? rendimentoG.toFixed(0) + ' g' : ''].filter(Boolean).join(' · '));
 
   // ingredientes: o que entra, a que preço se compra e quanto custa
@@ -9177,6 +9196,8 @@ async function saveReceita(){
     cmvAlertaPct: val('receitaCmvAlertaPct') || 35,
     precoVendaDelivery: val('receitaPrecoVendaDelivery') || null,
     modoFazer: document.getElementById('receitaModoFazer').value.trim(),
+    validade: document.getElementById('receitaValidade').value.trim(),
+    conservacao: document.getElementById('receitaConservacao').value.trim(),
     rend: receitaItensAtuais.map(ri => ri.rendPct > 0 ? ri.rendPct : 100),
     pct: receitaItensAtuais.map(ri => ri.pct > 0 ? ri.pct : 0),
     camada: receitaItensAtuais.map(ri => ri.camada ?? camadaPadraoDoItem(ri)),
@@ -9186,6 +9207,14 @@ async function saveReceita(){
   const receitaObj = { id: receitaIdFinal, produtoId, rendimentoG, precoVenda, observacoes: '', extra };
 
   try{
+    // nome do prato mudou: grava no produto (é de lá que o nome vem em todo o lado)
+    const prodAtual = produtos.find(p => p.id === produtoId);
+    const novoNome = document.getElementById('receitaNome').value.trim();
+    if(prodAtual && novoNome && novoNome !== prodAtual.nome){
+      if(!(await confirmarNaoDuplicadoProduto(novoNome, prodAtual.id))) return;
+      await sbUpdateRow('produtos', prodAtual.id, { nome: novoNome });
+      prodAtual.nome = novoNome;
+    }
     if(id){
       await sbUpdateRow('receitas', id, receitaToDb(receitaObj));
       const idx = receitas.findIndex(r => r.id === id);
