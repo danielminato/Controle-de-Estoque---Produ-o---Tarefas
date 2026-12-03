@@ -1214,6 +1214,9 @@
           <input type="number" id="receitaPerdaPct" step="any" value="0" title="Ex.: 10 = de 60 bolas feitas, só 54 ficam boas para vender" oninput="atualizarPreviewCustoReceita()">
         </label>
       </div>
+      <label class="field">Ou: peso de cada porção (g/ml)
+        <input type="number" id="receitaPesoPorcao" step="any" placeholder="ex.: 5 → calcula o nº de porções" oninput="porcoesPeloPeso()">
+      </label>
       <div class="save-note" id="receitaRendimentoAuto"></div>
       <div class="save-note" id="receitaPorcoesUteis"></div>
     </details>
@@ -8733,6 +8736,7 @@ function openReceitaModal(id){
   document.getElementById('receitaGrupoOpcoes').innerHTML = gruposUsados.map(g => `<option value="${g}">`).join('');
 
   document.getElementById('receitaPorcoes').value = def(x.porcoes, 1);
+  document.getElementById('receitaPesoPorcao').value = '';
   document.getElementById('receitaPerdaPct').value = def(x.perdaPct, 0);
   document.getElementById('receitaCmvPct').value = def(x.cmvPct, 30);
   document.getElementById('receitaPartPct').value = def(x.participacaoPct, 10);
@@ -8775,6 +8779,15 @@ function onReceitaProdutoChange(){
   // o nome do prato é o nome do produto: ao escolher outro produto, o campo acompanha
   const prod = produtos.find(p => p.id === document.getElementById('receitaProdutoId').value);
   document.getElementById('receitaNome').value = prod ? prod.nome : '';
+  atualizarPreviewCustoReceita();
+}
+// "cada porção tem 5 g": calcula quantas porções a receita rende (rendimento ÷ peso da porção)
+function porcoesPeloPeso(){
+  const peso = parseFloat(document.getElementById('receitaPesoPorcao').value);
+  if(peso > 0){
+    const rend = parseFloat(document.getElementById('receitaRendimentoG').value) || somaQuantidadesReceita();
+    if(rend > 0) document.getElementById('receitaPorcoes').value = Math.round(rend / peso * 100) / 100;
+  }
   atualizarPreviewCustoReceita();
 }
 function alternarAvancadoReceita(){
@@ -9114,7 +9127,10 @@ function atualizarPreviewCustoReceita(){
     deliveryTaxaPct: num('receitaDelTaxaPct'), deliveryIvaTaxaPct: num('receitaDelIvaTaxaPct')
   };
   ultimoPreviewReceita = { custoPorcao, custoExtraDeliveryPorcao, x };
-  document.getElementById('receitaPorcoesUteis').textContent = perdaPct > 0 ? (pctPt(util) + ' porções úteis (de ' + porcoes + ')') : '';
+  document.getElementById('receitaPorcoesUteis').textContent = [
+    perdaPct > 0 ? (pctPt(util) + ' porções úteis (de ' + porcoes + ')') : '',
+    (porcoes > 1 && rendimentoG > 0) ? ('cada porção ≈ ' + pctPt(rendimentoG / porcoes).replace(',0', '') + ' g') : ''
+  ].filter(Boolean).join(' · ');
 
   const el = id => document.getElementById(id);
   const texto = (id, v) => { el(id).textContent = v; };
@@ -9142,13 +9158,22 @@ function atualizarPreviewCustoReceita(){
   el('ftPrecos').style.display = ehPratoFinal ? '' : 'none';
   el('ftPercent').style.display = ehPratoFinal ? '' : 'none';
   if(!ehPratoFinal){
-    texto('ftQ1t', 'Custo total'); texto('ftQ1', eur(custoTotal)); texto('ftQ1n', '');
-    texto('ftQ2t', 'Custo por quilo'); texto('ftQ2', eur(custoPorGrama * 1000)); texto('ftQ2n', 'é o que o prato paga');
-    texto('ftQ3t', 'Rende'); texto('ftQ3', pesoUtil.toFixed(0) + ' g'); texto('ftQ3n', perdaPct > 0 ? 'já sem a perda' : '');
+    const emPorcoes = util > 1;
+    if(emPorcoes){
+      // feito em várias porções (ex.: 12 pãezinhos, 40 doses de molho): mostra o custo de cada uma
+      texto('ftQ1t', 'Custo total'); texto('ftQ1', eur(custoTotal)); texto('ftQ1n', 'rende ' + pesoUtil.toFixed(0) + ' g' + (perdaPct > 0 ? ' (já sem a perda)' : ''));
+      texto('ftQ2t', 'Custo por porção'); texto('ftQ2', eur(custoPorcao)); texto('ftQ2n', (pesoUtil / util).toFixed(1).replace('.', ',').replace(',0', '') + ' g cada · ' + pctPt(util).replace(',0', '') + ' porções');
+      texto('ftQ3t', 'Custo por quilo'); texto('ftQ3', eur(custoPorGrama * 1000)); texto('ftQ3n', 'é o que o prato paga');
+    }else{
+      texto('ftQ1t', 'Custo total'); texto('ftQ1', eur(custoTotal)); texto('ftQ1n', '');
+      texto('ftQ2t', 'Custo por quilo'); texto('ftQ2', eur(custoPorGrama * 1000)); texto('ftQ2n', 'é o que o prato paga');
+      texto('ftQ3t', 'Rende'); texto('ftQ3', pesoUtil.toFixed(0) + ' g'); texto('ftQ3n', perdaPct > 0 ? 'já sem a perda' : '');
+    }
     el('ftQ2').style.color = ''; el('ftQ3').style.color = '';
     if(faltas.length){
       texto('ftQ1t', 'Custo (incompleto)'); texto('ftQ1n', 'falta: ' + resumoFaltas(faltas));
       texto('ftQ2', '—'); texto('ftQ2n', 'por completar');
+      if(emPorcoes){ texto('ftQ3', '—'); texto('ftQ3n', 'por completar'); }
     }
     return;
   }
