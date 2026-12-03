@@ -175,6 +175,12 @@
   .price-row{display:flex;gap:8px;align-items:center;margin-bottom:8px;}
   .price-row select{flex:1.4;}
   .price-row input{flex:1;}
+  .ri-pick{flex:1.4;min-width:220px;display:flex;justify-content:space-between;align-items:center;gap:8px;text-align:left;font-family:'Inter',sans-serif;font-size:14px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);cursor:pointer;}
+  .ri-pick.vazio{color:var(--ink-soft);}
+  .ing-cat{font-size:11px;font-weight:700;color:var(--ink-soft);text-transform:uppercase;letter-spacing:.02em;padding:8px 10px 2px;}
+  .ing-op{padding:7px 10px;border-radius:6px;cursor:pointer;font-size:14px;}
+  .ing-op:hover{background:var(--cream);}
+  .ing-op.sel{font-weight:600;background:var(--cream);}
   /* Ficha técnica: opções raras (base, % da base, rendimento) só aparecem em "opções avançadas" */
   #modalReceita:not(.adv) .ri-adv{display:none !important;}
   /* ocupa o topo do modal inteiro (compensa o padding de 24px) e fica fixo ao rolar */
@@ -8838,25 +8844,69 @@ function fecharCircularidade(produtoResultadoId, ingredienteId){
   return itens.some(ri => fecharCircularidade(produtoResultadoId, ri.ingredienteProdutoId));
 }
 
-// Lista de ingredientes do dropdown, agrupada por categoria (família) e depois por nome,
-// para ser fácil de encontrar num prato com muitos produtos.
-function opcoesIngredienteHtml(produtoResultadoId, selecionadoId, filtro){
-  // filtro (opcional): palavras que o nome tem de conter, sem acentos nem maiúsculas; o escolhido fica sempre
-  const termos = guiaSemAcentos(filtro || '').split(/\s+/).filter(Boolean);
-  const candidatos = produtos.filter(p => p.id !== produtoResultadoId &&
-    (!termos.length || p.id === selecionadoId || termos.every(t => guiaSemAcentos(p.nome).includes(t))));
-  const categorias = Array.from(new Set(candidatos.map(p => p.categoria || 'Sem categoria'))).sort((a,b) => a.localeCompare(b));
-  const opt = p => {
-    const custoG = precoPorGrama(p);
-    const label = custoG != null ? `${p.nome} (${precoDeCompra(p)})` : `${p.nome} (sem embalagem definida)`;
-    return `<option value="${p.id}" ${selecionadoId===p.id?'selected':''}>${label}</option>`;
-  };
-  const placeholder = `<option value="" ${!selecionadoId ? 'selected' : ''}>— ESCOLHE O INGREDIENTE —</option>`;
-  return placeholder + categorias.map(cat => {
-    const doGrupo = candidatos.filter(p => (p.categoria || 'Sem categoria') === cat).sort((a,b) => a.nome.localeCompare(b.nome));
-    return `<optgroup label="${cat}">${doGrupo.map(opt).join('')}</optgroup>`;
-  }).join('');
+// Seletor de ingrediente: um botão que, ao clicar, abre a lista (agrupada por categoria, depois
+// por nome) com a pesquisa no topo. Escreve-se parte do nome (sem acentos, qualquer ordem).
+function rotuloIngrediente(p){
+  const custoG = precoPorGrama(p);
+  return custoG != null ? `${p.nome} (${precoDeCompra(p)})` : `${p.nome} (sem embalagem definida)`;
 }
+let ingPickerIdx = null;
+function fecharSeletorIngrediente(){
+  const d = document.getElementById('ingPicker');
+  if(d) d.remove();
+  ingPickerIdx = null;
+}
+function abrirSeletorIngrediente(idx, btn){
+  const jaAberto = ingPickerIdx === idx;
+  fecharSeletorIngrediente();
+  if(jaAberto) return;
+  ingPickerIdx = idx;
+  const r = btn.getBoundingClientRect();
+  const baixo = window.innerHeight - r.bottom - 12, cima = r.top - 12;
+  const abaixo = baixo >= 240 || baixo >= cima;
+  const d = document.createElement('div');
+  d.id = 'ingPicker';
+  d.style.cssText = `position:fixed;z-index:50;left:${r.left}px;width:${r.width}px;max-height:${Math.min(360, abaixo ? baixo : cima)}px;` +
+    (abaixo ? `top:${r.bottom + 4}px;` : `bottom:${window.innerHeight - r.top + 4}px;`) +
+    'background:var(--card);border:1px solid var(--line);border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.18);display:flex;flex-direction:column;overflow:hidden;';
+  d.innerHTML = '<input type="text" id="ingPickerBusca" placeholder="🔍 Procurar ingrediente..." autocomplete="off" style="margin:8px;width:calc(100% - 16px);box-sizing:border-box;"><div id="ingPickerLista" style="overflow-y:auto;padding:0 4px 6px;"></div>';
+  document.body.appendChild(d);
+  const busca = document.getElementById('ingPickerBusca');
+  busca.oninput = renderSeletorIngrediente;
+  busca.onkeydown = e => {
+    if(e.key === 'Escape'){ fecharSeletorIngrediente(); }
+    else if(e.key === 'Enter'){ e.preventDefault(); const p = d.querySelector('.ing-op'); if(p) p.click(); }
+  };
+  renderSeletorIngrediente();
+  busca.focus({ preventScroll: true });
+  const atual = d.querySelector('.ing-op.sel');
+  if(atual) atual.scrollIntoView({ block: 'center' });
+}
+function renderSeletorIngrediente(){
+  const lista = document.getElementById('ingPickerLista');
+  if(!lista || ingPickerIdx === null) return;
+  const resultadoId = document.getElementById('receitaProdutoId').value;
+  const selecionadoId = (receitaItensAtuais[ingPickerIdx] || {}).ingredienteProdutoId;
+  const termos = guiaSemAcentos(document.getElementById('ingPickerBusca').value).split(/\s+/).filter(Boolean);
+  const candidatos = produtos.filter(p => p.id !== resultadoId && termos.every(t => guiaSemAcentos(p.nome).includes(t)));
+  if(!candidatos.length){ lista.innerHTML = '<div class="save-note" style="padding:10px;">Nada com esse nome.</div>'; return; }
+  const categorias = Array.from(new Set(candidatos.map(p => p.categoria || 'Sem categoria'))).sort((a, b) => a.localeCompare(b));
+  lista.innerHTML = categorias.map(cat => `<div class="ing-cat">${guiaEsc(cat)}</div>` +
+    candidatos.filter(p => (p.categoria || 'Sem categoria') === cat).sort((a, b) => a.nome.localeCompare(b.nome))
+      .map(p => `<div class="ing-op${p.id === selecionadoId ? ' sel' : ''}" onclick="escolherIngredienteDoSeletor('${guiaEsc(p.id)}')">${guiaEsc(rotuloIngrediente(p))}</div>`).join('')).join('');
+}
+function escolherIngredienteDoSeletor(produtoId){
+  const idx = ingPickerIdx;
+  fecharSeletorIngrediente();
+  if(idx !== null) atualizarReceitaItem(idx, 'ingredienteProdutoId', produtoId);
+}
+document.addEventListener('mousedown', e => {
+  if(ingPickerIdx !== null && !e.target.closest('#ingPicker') && !e.target.closest('.ri-pick')) fecharSeletorIngrediente();
+});
+// se a ficha rola por baixo, a lista fecha em vez de ficar solta no ecrã
+document.addEventListener('scroll', e => {
+  if(ingPickerIdx !== null && !(e.target.closest && e.target.closest('#ingPicker'))) fecharSeletorIngrediente();
+}, true);
 
 // Camada padrão de um ingrediente quando ainda não foi escolhida à mão: um semi-preparado
 // (massa, molho...) costuma ser a base do prato; o resto entra como recheio.
@@ -8888,7 +8938,7 @@ function renderReceitaItensList(){
   let camadaAnterior = null;
   wrap.innerHTML = ordem.map(idx => {
     const ri = receitaItensAtuais[idx];
-    const opcoes = opcoesIngredienteHtml(produtoResultadoId, ri.ingredienteProdutoId);
+    const ipSel = produtos.find(x => x.id === ri.ingredienteProdutoId);
     const ehBase = idx === receitaBaseIdx;
     const campoPct = ehBase
       ? '<span class="save-note ri-adv" style="min-width:84px;text-align:center;">100% (é a base)</span>'
@@ -8902,8 +8952,7 @@ function renderReceitaItensList(){
 
     return cabecalho + `
       <div class="price-row" style="flex-wrap:wrap;${ehBase ? 'background:var(--cream);border-radius:8px;padding:6px 6px;margin-left:-6px;margin-right:-6px;' : ''}">
-        <input type="search" placeholder="🔍 procurar" title="Escreve parte do nome (ex.: molho alho) e escolhe na lista. Enter escolhe o primeiro." style="max-width:130px;" oninput="filtrarIngredienteLinha(this, ${idx})" onkeydown="if(event.key==='Enter'){event.preventDefault();escolherPrimeiroIngrediente(${idx});}">
-        <select id="ri-s-${idx}" onchange="atualizarReceitaItem(${idx}, 'ingredienteProdutoId', this.value)">${opcoes}</select>
+        <button type="button" class="ri-pick${ipSel ? '' : ' vazio'}" onclick="abrirSeletorIngrediente(${idx}, this)"><span>${ipSel ? guiaEsc(rotuloIngrediente(ipSel)) : '— ESCOLHE O INGREDIENTE —'}</span><span>▾</span></button>
         <input type="number" step="any" id="ri-q-${idx}" placeholder="g ou ml" title="Quantidade em gramas ou ml" value="${ri.quantidadeG||''}" style="max-width:130px;" oninput="atualizarReceitaItem(${idx}, 'quantidadeG', this.value)">
         ${campoPct}
         <input class="ri-adv" type="number" step="any" title="Rendimento %: quanto do ingrediente aproveitas (100 = sem perda)" placeholder="100" value="${ri.rendPct||100}" style="max-width:70px;" oninput="atualizarReceitaItem(${idx}, 'rendPct', this.value)">
@@ -8919,22 +8968,6 @@ function renderReceitaItensList(){
   }).join('');
 
   atualizarPreviewCustoReceita();
-}
-
-// Pesquisa ao lado do ingrediente: refaz a lista só com o que combina e mostra-a aberta
-function filtrarIngredienteLinha(inp, idx){
-  const ri = receitaItensAtuais[idx], sel = document.getElementById('ri-s-' + idx);
-  if(!ri || !sel) return;
-  const f = inp.value.trim();
-  sel.innerHTML = opcoesIngredienteHtml(document.getElementById('receitaProdutoId').value, ri.ingredienteProdutoId, f);
-  const n = sel.querySelectorAll('option:not([value=""])').length;
-  if(f && n === 0) sel.insertAdjacentHTML('beforeend', '<option value="" disabled>nada com esse nome</option>');
-  sel.size = f ? Math.min(8, Math.max(2, n + 1)) : 1;
-}
-function escolherPrimeiroIngrediente(idx){
-  const sel = document.getElementById('ri-s-' + idx);
-  const primeiro = sel && Array.from(sel.options).find(o => o.value && !o.disabled && o.value !== (receitaItensAtuais[idx] || {}).ingredienteProdutoId) || (sel && Array.from(sel.options).find(o => o.value && !o.disabled));
-  if(primeiro) atualizarReceitaItem(idx, 'ingredienteProdutoId', primeiro.value);
 }
 
 // Sugere a quantidade já cadastrada na embalagem do produto (ex.: Burrata 125g → sugere
