@@ -8840,8 +8840,11 @@ function fecharCircularidade(produtoResultadoId, ingredienteId){
 
 // Lista de ingredientes do dropdown, agrupada por categoria (família) e depois por nome,
 // para ser fácil de encontrar num prato com muitos produtos.
-function opcoesIngredienteHtml(produtoResultadoId, selecionadoId){
-  const candidatos = produtos.filter(p => p.id !== produtoResultadoId);
+function opcoesIngredienteHtml(produtoResultadoId, selecionadoId, filtro){
+  // filtro (opcional): palavras que o nome tem de conter, sem acentos nem maiúsculas; o escolhido fica sempre
+  const termos = guiaSemAcentos(filtro || '').split(/\s+/).filter(Boolean);
+  const candidatos = produtos.filter(p => p.id !== produtoResultadoId &&
+    (!termos.length || p.id === selecionadoId || termos.every(t => guiaSemAcentos(p.nome).includes(t))));
   const categorias = Array.from(new Set(candidatos.map(p => p.categoria || 'Sem categoria'))).sort((a,b) => a.localeCompare(b));
   const opt = p => {
     const custoG = precoPorGrama(p);
@@ -8899,7 +8902,8 @@ function renderReceitaItensList(){
 
     return cabecalho + `
       <div class="price-row" style="flex-wrap:wrap;${ehBase ? 'background:var(--cream);border-radius:8px;padding:6px 6px;margin-left:-6px;margin-right:-6px;' : ''}">
-        <select onchange="atualizarReceitaItem(${idx}, 'ingredienteProdutoId', this.value)">${opcoes}</select>
+        <input type="search" placeholder="🔍 procurar" title="Escreve parte do nome (ex.: molho alho) e escolhe na lista. Enter escolhe o primeiro." style="max-width:130px;" oninput="filtrarIngredienteLinha(this, ${idx})" onkeydown="if(event.key==='Enter'){event.preventDefault();escolherPrimeiroIngrediente(${idx});}">
+        <select id="ri-s-${idx}" onchange="atualizarReceitaItem(${idx}, 'ingredienteProdutoId', this.value)">${opcoes}</select>
         <input type="number" step="any" id="ri-q-${idx}" placeholder="g ou ml" title="Quantidade em gramas ou ml" value="${ri.quantidadeG||''}" style="max-width:130px;" oninput="atualizarReceitaItem(${idx}, 'quantidadeG', this.value)">
         ${campoPct}
         <input class="ri-adv" type="number" step="any" title="Rendimento %: quanto do ingrediente aproveitas (100 = sem perda)" placeholder="100" value="${ri.rendPct||100}" style="max-width:70px;" oninput="atualizarReceitaItem(${idx}, 'rendPct', this.value)">
@@ -8915,6 +8919,22 @@ function renderReceitaItensList(){
   }).join('');
 
   atualizarPreviewCustoReceita();
+}
+
+// Pesquisa ao lado do ingrediente: refaz a lista só com o que combina e mostra-a aberta
+function filtrarIngredienteLinha(inp, idx){
+  const ri = receitaItensAtuais[idx], sel = document.getElementById('ri-s-' + idx);
+  if(!ri || !sel) return;
+  const f = inp.value.trim();
+  sel.innerHTML = opcoesIngredienteHtml(document.getElementById('receitaProdutoId').value, ri.ingredienteProdutoId, f);
+  const n = sel.querySelectorAll('option:not([value=""])').length;
+  if(f && n === 0) sel.insertAdjacentHTML('beforeend', '<option value="" disabled>nada com esse nome</option>');
+  sel.size = f ? Math.min(8, Math.max(2, n + 1)) : 1;
+}
+function escolherPrimeiroIngrediente(idx){
+  const sel = document.getElementById('ri-s-' + idx);
+  const primeiro = sel && Array.from(sel.options).find(o => o.value && !o.disabled && o.value !== (receitaItensAtuais[idx] || {}).ingredienteProdutoId) || (sel && Array.from(sel.options).find(o => o.value && !o.disabled));
+  if(primeiro) atualizarReceitaItem(idx, 'ingredienteProdutoId', primeiro.value);
 }
 
 // Sugere a quantidade já cadastrada na embalagem do produto (ex.: Burrata 125g → sugere
